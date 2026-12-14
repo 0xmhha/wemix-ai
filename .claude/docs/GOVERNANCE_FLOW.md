@@ -17,14 +17,15 @@ type ChainConfig struct {
     PangyoBlock    *big.Int  // 거버넌스 활성화 임계
     ApplepieBlock  *big.Int  // Fee Delegation 활성
     BriocheBlock   *big.Int  // 보상 곡선 변경
-    CroissantBlock *big.Int  // WBFT 전환 (Mainnet/Testnet 모두 아직 nil)
+    CroissantBlock *big.Int  // EIP-3855/3860/3651 (Mainnet 134,004,000 / Testnet 138,903,600)
+    DalgonaBlock   *big.Int  // WBFT 전환 (Mainnet/Testnet 모두 아직 nil)
 
     Brioche *BriocheConfig    // halving 파라미터
     // ...
 }
 ```
 
-### BriocheConfig (`params/config.go:433~`)
+### BriocheConfig (`params/config.go:436~`)
 
 ```go
 type BriocheConfig struct {
@@ -354,13 +355,21 @@ implementation: GovImp v1            upgradeTo(GovImp v2)
 
 두 파일은 **버그를 그대로 보존하는 것이 존재 이유**다. 최신 GovImp에 맞춰 "고치면" 회귀 테스트가 무의미해진다. `TestW1G_LegacyUpgrade_FullLifecycle`이 레거시→신구현 업그레이드 전 과정을 검증한다.
 
-`GovImpLegacy.sol`은 테스트 밖에서도 쓰인다. mainnet에 배포된 GovImp가 바로 이 소스를 solc 0.8.2로 컴파일한 것이다. 그래서 `contracts/abigen.go`는 GovImp 바인딩을 다음 순서로 만든다.
+두 파일은 테스트(`test/contracts.go`)에서만 컴파일된다. v0.10.15에는 `GovImpLegacy.sol`을 solc 0.8.2로 컴파일해 GovImp 바인딩 바이트코드로 썼지만, #211에서 그 경로(`CompileWithVersion`, `ReplaceCode`)를 지웠다.
 
-1. `CompileWithVersion("0.8.2", ...)`로 `mock/GovImpLegacy.sol`을 컴파일한다.
-2. 나머지 컨트랙트는 `Compile`(0.8.14)로 컴파일한다.
-3. `ReplaceCode`로 GovImp의 `Code`/`RuntimeCode`만 레거시 산출물로 바꾼다. ABI는 `GovImp.sol` 것을 그대로 둔다. W1G 수정은 내부 로직만 바꿔서 두 ABI가 같다.
+### 6.5 바인딩 바이트코드와 컴파일 설정 (#211, #212)
 
-결과적으로 `wemix/bind/gen_gov_abi.go`의 GovImp `Bin`은 온체인 바이트코드와 같고, `gwemix wemix deploy-governance`도 이 레거시 구현을 배포한다. W1G 수정본으로 바꾸는 작업은 후속 변경으로 남아 있다. 이 파일을 고치면 회귀 테스트뿐 아니라 바인딩 바이트코드도 달라진다.
+지금 `wemix/bind/gen_*_abi.go`의 `Bin`은 모두 solc 0.8.6으로 컴파일한 것이다. OpenZeppelin 릴리스는 `sources.go: buildGroups`가 컨트랙트마다 정한다.
+
+| 그룹 | OpenZeppelin | 컨트랙트 |
+|------|--------------|----------|
+| 기본 | contracts v4.6.0 / upgradeable v4.7.0 | Gov, GovImp, Staking, EnvStorage, EnvStorageImp |
+| v4.9.6 | `openzeppelin/v4.9.6/*` 서브모듈 | Registry, NCPExit, NCPExitImp, StakingImp, BallotStorage, BallotStorageImp |
+
+- 배포된 컨트랙트는 온체인 코드를 만든 릴리스로 컴파일한다. 그래서 바인딩 바이트코드는 solc 메타데이터 해시만 빼고 온체인 코드와 같다.
+- GovImp는 예외다. 바인딩의 GovImp는 `GovImp.sol`(§6.3 수정 반영)이고 아직 배포되지 않은 다음 구현이다. `gwemix wemix deploy-governance`도 이 구현을 배포한다.
+- `test/bind_sync_test.go: TestBindingsMatchSources`가 소스를 다시 컴파일해 컨트랙트마다 바인딩의 `Bin`과 비교한다. 빌드 경로마다 달라지는 CBOR 메타데이터는 양쪽에서 지운다. 바인딩을 손으로 고치거나, solc·OZ 버전을 바꾸고 재생성을 빠뜨리면 이 테스트가 실패한다.
+- 재생성: `cd wemix/governance-contract/contracts && go run .` (v4.9.6 서브모듈 초기화가 먼저다).
 
 ---
 
@@ -371,7 +380,8 @@ implementation: GovImp v1            upgradeTo(GovImp v2)
 | Pangyo | `Gov`/`Staking` 활성화. 이 블록 이전에는 거버넌스 컨트랙트가 있어도 마이닝 권한이 EOA 화이트리스트 기반 |
 | Applepie | Fee Delegation tx 활성. 거버넌스 컨트랙트 자체는 변경 없음 |
 | Brioche | 블록 보상 계산 경로 변경 (코드 분기). EnvStorage `getBlockRewardAmount`는 그대로 사용 가능하지만 `BriocheConfig`가 덮어씀. NCPExit 컨트랙트 도입도 이 즈음 |
-| Croissant | TBD |
+| Croissant | EVM 포크 (EIP-3855 PUSH0, EIP-3860, EIP-3651). 거버넌스 컨트랙트는 바뀌지 않는다. 다만 이 포크 전에 배포할 컨트랙트를 solc 0.8.20 이상으로 컴파일하면 `evmVersion`을 paris 이하로 낮춰야 한다. 현재 거버넌스 바인딩은 solc 0.8.6이라 PUSH0이 없다 |
+| Dalgona | WBFT 전환 (go-wbft). go-wemix는 이 블록에서 멈춘다 |
 
 하드포크가 거버넌스 컨트랙트 자체를 교체하지는 않는다 (UUPS 업그레이드로 처리). 다만 **거버넌스가 노출하는 파라미터가 새로 추가되면**:
 
@@ -408,7 +418,9 @@ implementation: GovImp v1            upgradeTo(GovImp v2)
 | `wemix/governance-contract/contracts/TestnetGovImp.sol` | Testnet 전용 GovImp 변형 |
 | `wemix/governance-contract/contracts/mock/GovImpLegacy.sol` | red→green 회귀 픽스처 — **수정 금지** (§6.4) |
 | `wemix/governance-contract/contracts/mock/GovImpPreMarker.sol` | 노드 마커 미설정 상태 픽스처 — **수정 금지** (§6.4) |
-| `wemix/governance-contract/compiler.go` | solc 호출 헬퍼. `Compile`은 `DefaultSolcVersion`(0.8.14), `CompileWithVersion`은 버전 지정, `ReplaceCode`는 ABI를 두고 바이트코드만 교체 |
-| `wemix/governance-contract/contracts/abigen.go` | 바인딩 생성기. GovImp 바이트코드는 `mock/GovImpLegacy.sol`(0.8.2)에서 가져온다 (§6.4) |
+| `wemix/governance-contract/compiler.go` | solc 호출 헬퍼. `solcVersion` = 0.8.6. `CompileWith`는 OpenZeppelin 경로를 받고, `Pick`·`Merge`로 컨트랙트를 고르고 합친다 |
+| `wemix/governance-contract/sources.go` | 바인딩 빌드 그룹(`buildGroups`), 파일↔컨트랙트 표(`Bindings`), `CompileBindings` (§6.5) |
+| `wemix/governance-contract/contracts/abigen.go` | 바인딩 생성기. `CompileBindings` 결과를 `Bindings` 표대로 `wemix/bind/`에 쓴다 |
 | `wemix/governance-contract/test/gov_test.go` | 거버넌스 시나리오 + W1G 회귀 테스트 |
 | `wemix/governance-contract/test/gov_bind_test.go` | abigen 바인딩 정합성 |
+| `wemix/governance-contract/test/bind_sync_test.go` | 바인딩 `Bin`과 소스 재컴파일 결과 비교 (§6.5) |

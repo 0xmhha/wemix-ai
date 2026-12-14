@@ -5,7 +5,7 @@ description: |
   추가·수정·배포하는 엔드-투-엔드 워크플로우.
 
   Solidity 소스 작성 (wemix/governance-contract/contracts/) →
-  solc 0.8.14 컴파일 →
+  solc 0.8.6 컴파일 (컨트랙트별 OpenZeppelin 릴리스) →
   abigen으로 wemix/bind/gen_*_abi.go 갱신 →
   필요 시 제네시스 alloc 동기화 → params/config.go 하드포크 등록 →
   cmd/gwemix governancedeploy로 배포 흐름까지 안내한다.
@@ -29,9 +29,12 @@ go-wemix 거버넌스 컨트랙트의 추가·수정·배포 작업을 안내한
 작업 시작 전 다음을 확인:
 
 ```bash
-# 1. solc 0.8.14가 설치되어 있는지
-ls ~/.gsolc-select/artifacts/solc-0.8.14/ 2>/dev/null \
-  || go run ./wemix/governance-contract/solcdownloader
+# 1. OpenZeppelin v4.9.6 서브모듈 (Registry/NCPExit/StakingImp/BallotStorage 빌드에 필요)
+git submodule update --init \
+  wemix/governance-contract/contracts/openzeppelin/v4.9.6/contracts \
+  wemix/governance-contract/contracts/openzeppelin/v4.9.6/contracts-upgradeable
+#    solc 0.8.6은 compile 패키지가 처음 쓸 때 .solc-bin에 받아 온다 (solcdownloader.GetSolcBin).
+#    Apple Silicon은 amd64 solc를 쓰므로 Rosetta 2가 필요하다
 
 # 2. 변경 의도 분류
 #    [A] 신규 함수 추가 (UUPS 업그레이드 가능)
@@ -96,43 +99,47 @@ contract GovImp is AGov, ReentrancyGuardUpgradeable, BallotEnums, EnvConstants, 
        DOMAIN_NewContract = "NewContract"
    )
    ```
-3. 제네시스 alloc에 새 프록시+구현 주소 추가 (운영 네트워크는 거버넌스 배포로 해결)
-4. `cmd/gwemix/governancedeploy.go`에 신규 컨트랙트 배포 흐름 추가
+3. `wemix/governance-contract/sources.go`의 `buildGroups`(어느 OpenZeppelin 릴리스로 빌드할지)와 `Bindings`(어느 `gen_*_abi.go`에 넣을지), `test/bind_sync_test.go`의 `boundContracts`에 추가
+4. 제네시스 alloc에 새 프록시+구현 주소 추가 (운영 네트워크는 거버넌스 배포로 해결)
+5. `cmd/gwemix/governancedeploy.go`에 신규 컨트랙트 배포 흐름 추가
 
 ### Layer 2 — Solidity 컴파일
 
-```bash
-# wemix/governance-contract/ 디렉토리에서 실행
-go run ./compiler.go  # 또는 compile/main.go가 있다면 그것
+컴파일은 따로 돌리지 않는다. Layer 3의 생성기가 `compile.CompileBindings`로 빌드 그룹마다 solc를 돌린다.
 
-# 산출물 확인 (bin-runtime / abi)
-ls wemix/governance-contract/contracts/*.bin 2>/dev/null
-```
+| 빌드 그룹 (`sources.go: buildGroups`) | OpenZeppelin | 컨트랙트 |
+|------|--------------|----------|
+| 기본 (`DefaultOpenZeppelin`) | contracts v4.6.0 / upgradeable v4.7.0 | Gov, GovImp, Staking, EnvStorage, EnvStorageImp |
+| v4.9.6 | `openzeppelin/v4.9.6/*` 서브모듈 | Registry, NCPExit, NCPExitImp, StakingImp, BallotStorage, BallotStorageImp |
 
-**불변식**: solc 버전은 **0.8.14 고정**. `wemix/governance-contract/compiler.go`의 `DefaultSolcVersion` 상수와 일치해야 한다. 다른 버전 사용 시 바이트코드 해시가 변동되어 제네시스와 어긋난다.
+**불변식**: solc 버전은 **0.8.6 고정**이고 예외가 없다. `wemix/governance-contract/compiler.go`의 `solcVersion` 상수다. 배포된 컨트랙트는 온체인 코드를 만든 OpenZeppelin 릴리스로 빌드해야 바이트코드가 맞는다. 버전이나 그룹을 바꾸면 `TestBindingsMatchSources`가 실패하고 제네시스와도 어긋난다.
 
-**예외 — GovImp 바이트코드**: mainnet의 GovImp는 `mock/GovImpLegacy.sol`을 solc 0.8.2로 컴파일한 것이다. `contracts/abigen.go`는 이 산출물을 `CompileWithVersion`으로 만들고 `ReplaceCode`로 GovImp 바인딩에 넣는다(ABI는 `GovImp.sol`). `GovImp.sol`을 고쳐도 바인딩 바이트코드는 바뀌지 않으니, 새 구현을 배포하려면 `abigen.go`의 `govImpSource`/`govImpSolcVersion`부터 바꿔야 한다.
+**GovImp**: 바인딩의 GovImp는 `GovImp.sol`(아직 배포되지 않은 다음 구현)이다. `GovImp.sol`을 고치면 바인딩 바이트코드도 바뀌고 `deploy-governance`가 배포하는 구현도 바뀐다. `mock/GovImpLegacy.sol`은 테스트 픽스처일 뿐 바인딩에 쓰이지 않는다.
+
+**Croissant와 `evmVersion`**: 거버넌스 바인딩은 solc 0.8.6이라 PUSH0이 나오지 않는다. 다른 컨트랙트를 solc 0.8.20 이상으로 컴파일해 Croissant 전에 배포하면 `evmVersion`을 paris 이하로 낮춘다. Croissant 뒤에도 shanghai까지만 된다.
 
 ### Layer 3 — Go 바인딩 재생성 (abigen)
 
 위치: `wemix/bind/gen_*_abi.go`
 
 ```bash
-# wemix/governance-contract/contracts/abigen.go에 generate 디렉티브가 있다면
-go generate ./wemix/governance-contract/contracts/...
+# 생성기 실행 (wemix/bind/structs.go의 go:generate 디렉티브와 같다)
+cd wemix/governance-contract/contracts && go run .
+# 또는
+go generate ./wemix/bind/
 
-# 또는 직접 abigen 호출
-abigen --abi=GovImp.abi --bin=GovImp.bin --pkg=gov --type=GovImp --out=wemix/bind/gen_gov_abi.go
+# 바인딩 바이트코드가 소스와 같은지 확인
+go test -count=1 -run TestBindingsMatchSources ./wemix/governance-contract/test/
 ```
 
 **불변식**:
-- `wemix/bind/gen_*_abi.go`는 **수동 편집 금지** — 항상 abigen으로 재생성
+- `wemix/bind/gen_*_abi.go`는 **수동 편집 금지** — 항상 생성기로 재생성. `TestBindingsMatchSources`가 solc 메타데이터를 뺀 바이트코드를 컨트랙트마다 비교한다
 - 산출 직후 `goimports -w` / `gofmt -s` 적용 (린트 통과)
 - 변경된 ABI를 Go 측에서 사용하려면 `wemix/admin.go` 등 호출 코드도 함께 갱신
 
 ### Layer 4 — Go 호출 코드 추가
 
-위치: `wemix/admin.go` (약 42KB 단일 파일 — 신중하게 수정)
+위치: `wemix/admin.go` (약 43KB 단일 파일 — 신중하게 수정)
 
 ```go
 // 새 거버넌스 메서드 호출 예시
@@ -178,12 +185,12 @@ func (ma *wemixAdmin) callNewMethod(opts *bind.CallOpts) (*big.Int, error) {
 
 거버넌스 변경이 특정 블록 이후에만 활성되어야 하면:
 
-1. `params/config.go`에 새 하드포크 블록 추가 (예: `BriocheBlock`, `CroissantBlock`)
-2. `IsCroissant(num)` 메서드 + `Rules.IsCroissant` 필드
-3. `CheckConfigForkOrder`, `CheckCompatible`에 등록
+1. `params/config.go`에 새 하드포크 블록 추가 (예: `MyNewForkBlock`. 기존 포크는 `BriocheBlock`, `CroissantBlock`, `DalgonaBlock`)
+2. `IsMyNewFork(num)` 메서드 + `Rules.IsMyNewFork` 필드
+3. `CheckConfigForkOrder`, `CheckCompatible`에 등록. `CheckConfigForkOrder`는 순서를 실제로 검사하지 않으니 블록 순서는 직접 확인
 4. Go 호출 분기:
    ```go
-   if !config.IsCroissant(num) {
+   if !config.IsMyNewFork(num) {
        // 기존 동작
    } else {
        contracts.GovImp.NewMethod(opts, ...)
@@ -216,8 +223,9 @@ cd wemix/governance-contract/test && <테스트 명령>
 ### 검증 항목 체크리스트
 
 - [ ] Solidity 소스 변경 — UUPS 호환성 유지 (스토리지 레이아웃 보존)
-- [ ] solc 0.8.14로 컴파일 성공
-- [ ] abigen으로 `wemix/bind/gen_*_abi.go` 재생성 (수동 편집 흔적 없음)
+- [ ] solc 0.8.6, 해당 빌드 그룹의 OpenZeppelin 릴리스로 컴파일 성공
+- [ ] 생성기로 `wemix/bind/gen_*_abi.go` 재생성 (수동 편집 흔적 없음)
+- [ ] `TestBindingsMatchSources` 통과
 - [ ] `wemix/admin.go`의 신규 호출이 `Registry` 경유 (주소 하드코딩 없음)
 - [ ] 신규 EnvStorage 키 도입 시 거버넌스 투표 시나리오 문서화
 - [ ] 하드포크 게이팅 필요 시 `params/config.go` 4종 갱신 (필드/Is*/CheckConfigForkOrder/CheckCompatible)

@@ -5,9 +5,9 @@
 
 Claude Code configuration package for the [go-wemix](https://github.com/wemixarchive/go-wemix) blockchain client.
 
-When installed into the go-wemix project root, Claude Code gains accurate understanding of the codebase — distinguishing Wemix-specific code from geth, governance contracts from Solidity sources, etcd-based mining-token logic, the Pangyo → Applepie → Brioche hardfork chain, and the security invariants that must not be regressed.
+When installed into the go-wemix project root, Claude Code gains accurate understanding of the codebase — distinguishing Wemix-specific code from geth, governance contracts from Solidity sources, etcd-based mining-token logic, the Pangyo → Applepie → Brioche → Croissant → Dalgona hardfork chain, and the security invariants that must not be regressed.
 
-> Tracking go-wemix `dev` @ `b77527a0f` (**v0.10.15-stable**), verified 2026-11-05.
+> Tracking go-wemix `dev` @ `fcb360bc1` (**v0.11.0-stable**), verified 2026-12-14.
 
 ## Table of Contents
 
@@ -27,11 +27,11 @@ When installed into the go-wemix project root, Claude Code gains accurate unders
 - **Settings** (`.claude/settings.json`) — Hooks (auto-generated file warnings, pre-commit reminder) and approved Bash command allowlist (make / go test / golangci-lint / gh / git)
 - **Code Review Command** (`.claude/commands/wemix-review-code.md`) — `/wemix-review-code` slash command with project context loading
 - **PR Reviewer Agent** (`.claude/agents/pr-reviewer.md`) — Sub-agent that auto-detects project analysis tools (golangci-lint, Makefile, .claude/docs) and runs structured PR reviews
-- **Governance Workflow Skill** (`.claude/skills/wemix-governance-workflow/`) — End-to-end workflow for Solidity → solc 0.8.14 (GovImp bytecode: legacy source on 0.8.2) → abigen → Registry/Gov deploy
-- **Dev Guide** (`.claude/docs/CLAUDE_DEV_GUIDE.md`) — Build system, architecture, hardforks, Fee Delegation (`RecoverFeePayer` single entry point), Brioche halving, etcd cluster, `syncCheck` guard chain, mining-token / block-timestamp / EIP-7934 block-size invariants, and §15 StatusEx trust boundary / `wemixWorkKey` protection
+- **Governance Workflow Skill** (`.claude/skills/wemix-governance-workflow/`) — End-to-end workflow for Solidity → solc 0.8.6 (per-contract OpenZeppelin release, bytecode checked by `TestBindingsMatchSources`) → abigen → Registry/Gov deploy
+- **Dev Guide** (`.claude/docs/CLAUDE_DEV_GUIDE.md`) — Build system, architecture, hardforks (incl. Croissant EIP-3855/3860/3651), Fee Delegation (`RecoverFeePayer` single entry point), Brioche halving, etcd cluster, `syncCheck` guard chain, mining-token / block-timestamp / EIP-7934 block-size invariants, offline `gwemix import`, and §15 StatusEx trust boundary / `wemixWorkKey` protection
 - **Governance Flow** (`.claude/docs/GOVERNANCE_FLOW.md`) — Registry/Gov/Staking/EnvStorage/BallotStorage/NCPExit deploy & upgrade flow, plus §6 GovImp security invariants (removed arbitrary-execute proposals, member-index integrity, CertiK W1G-01~04)
 - **Review Guide** (`.claude/docs/REVIEW_GUIDE.md`) — Question-type exploration guide, consensus flow, Wemix-specific review dimensions, response format
-- **Build Reference** (`.claude/docs/BUILD_SOURCE_FILES.md`) — Every file in the `gwemix` build (120 packages / 630 files) and the `logrot` build, **plus the 309 test files attached to those packages** and which ones cover Wemix-specific code
+- **Build Reference** (`.claude/docs/BUILD_SOURCE_FILES.md`) — Every file in the `gwemix` build (120 packages / 631 files) and the `logrot` build, **plus the 319 test files attached to those packages** and which ones cover Wemix-specific code
 
 ## Installation
 
@@ -132,9 +132,9 @@ Produces a `REVIEW_REPORT.md` with critical/warning/suggestion findings classifi
 Activated by keywords (거버넌스 컨트랙트, GovImp, EnvStorage, Registry, governancedeploy, abigen, ...) or explicit user invocation. Provides layered procedure:
 
 ```
-Layer 0: 사전 점검 (solc 0.8.14 / 변경 유형 분류)
+Layer 0: 사전 점검 (solc 0.8.6, OpenZeppelin 서브모듈 / 변경 유형 분류)
 Layer 1: Solidity 소스 변경 (UUPS 스토리지 호환성)
-Layer 2: solc 0.8.14 컴파일
+Layer 2: solc 0.8.6 컴파일
 Layer 3: abigen → wemix/bind/gen_*_abi.go 재생성
 Layer 4: wemix/admin.go 호출 코드
 Layer 5: 제네시스 / 거버넌스 배포 동기화

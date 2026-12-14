@@ -5,9 +5,9 @@
 > - 추출 방법: `go list -deps ./cmd/gwemix`, `go list -deps ./cmd/logrot` (Go 의존성 트리 기반)
 > - 빌드 파일 = `GoFiles` + `CgoFiles`, 테스트 파일 = `TestGoFiles` + `XTestGoFiles`
 > - 플랫폼: darwin/arm64 (`USE_ROCKSDB=NO`). Linux/amd64 차이는 §7 참조
-> - 분석 기준일: **2026-11-05**
-> - 기준 브랜치: `dev` (commit `b77527a0f`, `params/version.go` = **v0.10.15-stable**)
-> - Go 모듈 선언 버전 1.19 (`go.mod`) / 검증에 사용한 툴체인 go1.25.12
+> - 분석 기준일: **2026-12-14**
+> - 기준 브랜치: `dev` (commit `fcb360bc1`, `params/version.go` = **v0.11.0-stable**)
+> - Go 모듈 선언 버전 1.19 (`go.mod`) / 검증에 사용한 툴체인 go1.26.12
 
 ---
 
@@ -17,8 +17,8 @@
 |------|------|
 | 빌드 대상 바이너리 | **`gwemix`**, **`logrot`** |
 | `gwemix` 내부 패키지 (go-ethereum/) | **120개** |
-| `gwemix` 빌드 참여 Go 소스 (darwin/arm64) | **630개** |
-| `gwemix` 의존 패키지에 딸린 테스트 파일 | **309개** (86개 패키지) |
+| `gwemix` 빌드 참여 Go 소스 (darwin/arm64) | **631개** |
+| `gwemix` 의존 패키지에 딸린 테스트 파일 | **319개** (86개 패키지) |
 | `logrot` 내부 패키지 | **1개** (`cmd/logrot`, 1 파일 — 본체는 외부 모듈) |
 | Wemix 고유 패키지 | **5개** (`wemix/`, `wemix/api`, `wemix/bind`, `wemix/metclient`, `wemix/miner`) + `cmd/gwemix` |
 | Wemix 고유 파일 (기존 패키지 내) | **6종** (§4.2) |
@@ -71,7 +71,7 @@ func main() {
 
 ---
 
-## 2. `gwemix` 빌드 참여 패키지 및 소스 파일 (120 패키지, 630 파일)
+## 2. `gwemix` 빌드 참여 패키지 및 소스 파일 (120 패키지, 631 파일)
 
 > **굵게** 표시된 파일/패키지는 geth 원본에 없는 Wemix 고유 코드다. `Partial`은 geth 원본 파일에 Wemix 분기가 들어간 패키지를 의미한다.
 
@@ -330,11 +330,11 @@ func main() {
 |--------|------|
 | `trie` | `committer.go`, `database.go`, `encoding.go`, `errors.go`, `hasher.go`, `iterator.go`, `node.go`, `node_enc.go`, `proof.go`, `secure_trie.go`, `stacktrie.go`, `sync.go`, `trie.go`, `utils.go` |
 
-#### wemix/ (5 패키지, 17 파일) — Wemix 고유 포함
+#### wemix/ (5 패키지, 18 파일) — Wemix 고유 포함
 
 | 패키지 | 파일 | Wemix |
 |--------|------|:-----:|
-| **`wemix`** | **`admin.go`**, **`etcdutil.go`**, **`miner_limit.go`**, **`spinlock.go`**, **`sync.go`** | **Yes** |
+| **`wemix`** | **`admin.go`**, **`etcdutil.go`**, **`miner_limit.go`**, **`offline_admin.go`**, **`spinlock.go`**, **`sync.go`** | **Yes** |
 | **`wemix/api`** | **`api.go`** | **Yes** |
 | **`wemix/bind`** | **`const.go`**, **`gen_ballotStorage_abi.go`**, **`gen_envStorage_abi.go`**, **`gen_gov_abi.go`**, **`gen_ncpExit_abi.go`**, **`gen_registry_abi.go`**, **`gen_staking_abi.go`**, **`structs.go`** | **Yes** |
 | **`wemix/metclient`** | **`tx_params.go`**, **`util.go`** | **Yes** |
@@ -345,13 +345,13 @@ func main() {
 
 > **빌드에 포함되지 않는 wemix 하위 디렉토리** (존재해도 바이너리에 들어가지 않음):
 > - `wemix/bind/backends/` — `wemix_simulated.go`, `options.go` (테스트 전용 시뮬레이션 백엔드)
-> - `wemix/governance-contract/` — Solidity 소스 + `compiler.go` + `solcdownloader/` + `test/` + `audit/`(외부 감사 보고서 PDF 6건)
+> - `wemix/governance-contract/` — Solidity 소스 + `compiler.go` + `sources.go`(바인딩 빌드 그룹) + `solcdownloader/` + `test/` + `audit/`(외부 감사 보고서 PDF 6건)
 > - `wemix/scripts/` — `gwemix.sh`, `config.json.example`, `genesis-template.json` (런타임 자산, tarball에 동봉)
 > - (`wemix/etcdutil.go.new` 보관 파일은 v0.10.15에서 삭제됐다)
 
 ---
 
-## 3. `gwemix` 의존 패키지의 테스트 코드 (86 패키지, 309 파일)
+## 3. `gwemix` 의존 패키지의 테스트 코드 (86 패키지, 319 파일)
 
 `go list -deps ./cmd/gwemix`가 잡아낸 120개 패키지 중 테스트 파일을 가진 86개 패키지의 목록이다. 테스트 파일 자체는 바이너리에 포함되지 않지만, **`make test` / `make test-short`가 이 파일들을 실행**하므로 빌드 참여 코드를 수정할 때 함께 확인해야 할 대상이다.
 
@@ -361,10 +361,13 @@ func main() {
 |--------|------------|-----------|
 | `wemix` | `rewards_test.go` | `distributeRewards` 4-way 분배, 보상 검증, Brioche halving 곡선 — `TestDistributeRewards`, `TestRewardValidation`, `TestBriocheHardFork` |
 | `wemix` | `etcd_test.go` | 임베디드 etcd 위에서 `etcdResetWork` CAS 동작 — `TestEtcdResetWork_{TokenHeld,TokenMismatch,TokenAbsent,ExpiredThenSuperseded,NotReady}`. 토큰 반환 시 자기 값만 지우는지 — `TestAbandonMiningToken_{DeletesOwnToken,KeepsOtherToken}` |
-| `wemix` | `admin_test.go` | `getMiners`가 검증자당 응답 하나만 세는지 — `TestGetMiners_DuplicateResponses` |
+| `wemix` | `admin_test.go` | `getMiners`가 검증자당 응답 하나만 세는지 — `TestGetMiners_DuplicateResponses`. 초기화 전 호출이 panic하지 않는지 — `TestInfo_BeforeContractsLoaded`, `TestAddPeer_BeforeNodeInfoLoaded` |
+| `wemix` | `getminers_rtt_race_test.go` | 피드가 공유하는 status를 복사한 뒤 `RttMs`를 쓰는지 — `TestGetMinersRttDoesNotRaceFeed`(`-race` 필요), `TestRttFromFeedReturnsCopy`, `TestRttFromFeedNilStatus` |
+| `wemix` | `offline_admin_test.go` | 오프라인 admin과 admin 없는 호출 — `TestStartOfflineAdmin`, `TestOfflineChainAPI`, `TestVerifyBlockSigWithoutAdmin`, `TestCalculateRewardsWithoutAdmin` |
 | `wemix` | `sync_regression_test.go` | StatusEx 위조 / `wemixWorkKey` 오염 회귀 방어 (32KB). `TestRegression_SpoofedStatusExPoisonsWorkKey`, `TestNodeNameRebind_PreventsQuorumForgery`, `TestRegression_NilLatestBlockTdPanicsHandler`, `TestRegression_NilLatestBlockHeightPanicsElectNextMiner`, `TestRegression_StaleConsensusHeightBlocked`, `TestRegression_EndToEndAttackChain` |
 | `wemix/api` | `api_test.go` | `WemixMinerStatus.Clone()` nil-safe 복사 — `TestWemixMinerStatus_Clone_NilSafe`, `..._DeepCopiesBigInts` |
 | `cmd/gwemix` | `governancedeploy_test.go` | 거버넌스 배포 커맨드 |
+| `cmd/gwemix` | `chaincmd_import_test.go` | `gwemix import`는 PoA만 받고, 거부할 때 데이터 디렉토리를 건드리지 않는지 — `TestImportRequiresPoA`, `TestImportRefusedLeavesDatadirUntouched` |
 | `cmd/gwemix` | `genesis_test.go`, `dao_test.go`, `les_test.go`, `accountcmd_test.go`, `consolecmd_test.go`, `run_test.go`, `version_check_test.go` | CLI/제네시스/콘솔 통합 |
 | `core/types` | `transaction_test.go` | Fee Delegation 서명·조립 — `TestRecoverFeePayer`, `TestAsMessageFeeDelegation`, `TestSetSenderTxAccessListPreserved` |
 | `core/types` | `transaction_signing_test.go` | Sender/FeePayer 서명자 분리 |
@@ -372,8 +375,15 @@ func main() {
 | `core` | `tx_pool_feedelegation_test.go` | Fee Delegation 강등·eviction — `TestFeeDelegationDemoteRequeuesFollowingTxs`, `TestFeeDelegationEvictEmptiedQueue` |
 | `eth/protocols/eth` | `handler_test.go`, `handshake_test.go`, `peer_test.go`, `protocol_test.go` | `wemix_handlers.go`가 얹히는 프로토콜 레이어. `handler_test.go`에 15 MiB 메시지 상한 회귀 `TestLargeReceiptsResponse{66,68}` |
 | `eth/protocols/eth` | `wemix_txex_sender_test.go` | `TransactionsEx` 수신 시 sender를 서명에서 복구하는지 — `TestTransactionsExIgnoresAdvertisedSender` |
+| `eth/protocols/eth` | `handler_zero_amount_test.go` | 헤더 0개 요청에 빈 응답 — `TestGetBlockHeadersZeroAmount` |
+| `core/rawdb` | `accessors_chain_test.go` | freezer 헤더 읽기 버퍼 상한 — `TestReadHeaderRangeBoundsFreezerRead`, `TestReadHeaderRangeServesFullBatchOfLargeHeaders` |
+| `p2p` | `peer_ping_bound_test.go` | 받은 ping마다 고루틴이 늘지 않는지 — `TestInboundPingDoesNotSpawnUnboundedGoroutines` |
 | `p2p/rlpx` | `rlpx_oracle_poc_test.go` | RLPx 핸드셰이크 오라클 PoC (업스트림 보안 동기화) |
 | `params` | `config_test.go` | 하드포크 순서/호환성 (`CheckConfigForkOrder`, `CheckCompatible`) |
+| `params` | `wemix_croissant_test.go` | Croissant 블록 게이팅·`Rules`·호환성, 네트워크별 활성 블록 고정, `MaxInitCodeSize` 유도 — `TestIsCroissantGating`, `TestWemixNetworksScheduleCroissant` 등 |
+| `core` | `wemix_croissant_test.go` | EIP-3860 intrinsic gas·initcode 상한, EIP-3651 warm coinbase — `TestIntrinsicGasEIP3860`, `TestCheckInitCodeSize`, `TestEIP3860CreationTxRejected`, `TestEIP3651WarmCoinbase` |
+| `core/vm` | `wemix_croissant_test.go`, `opcodes_test.go` | Croissant 명령어 표(PUSH0, CREATE 과금, london 옵코드 유지)와 `IsPush` — `TestEIP3855InCroissantSet`, `TestCroissantKeepsLondonOpcodes`, `TestEIP3860CreateGasInCroissantSet`, `TestIsPush` |
+| `core/state` | `wemix_croissant_test.go` | Croissant에서만 coinbase를 warm으로 — `TestPrepareAccessListWarmCoinbase` |
 | `core` | `block_validator_test.go` | EIP-7934 블록 크기 상한 수신 경로 — `TestValidateBodyBlockOversized` |
 | `miner` | `worker_test.go` | Wemix 블록 생성 경로 — `TestCommitTransactions[Simple]BlockSizeLimit`, `TestTimeItTimestampLowerBound`, `TestSkipMiningTokenAcquisitionWhenWorkerStopped`, `TestCommitWorkCoinbaseRace`, `TestCommitWorkPrefetcherCleanup` |
 | `miner` | `worker_wemix_mining_abandon_test.go` | 블록 없이 끝난 `commitWork`가 토큰을 돌려주는지 — `TestCommitWorkGivesBackMiningTokenWithoutBlock` |
@@ -390,7 +400,10 @@ func main() {
 | `ethdb/rocksdb/` | `rocksdb_test.go`, `rocksdb_iterator_next_test.go` | `rocksdb` 빌드 태그 전용. darwin 집계에 잡히지 않고 `make test`와 CI에서도 돌지 않는다. 소진된 이터레이터 회귀는 `TestRDBIteratorNextPastEnd` |
 | `wemix/governance-contract/test/` | `gov_test.go` | GovImp 거버넌스 시나리오 — 멤버 추가/제거, 투표, 실행, 레거시 업그레이드. `TestGov`, `TestGov_IndexCorruptionAfterRemoveMember`, `TestW1G01`~`TestW1G04` 계열(CertiK W1G 대응), `TestW1G_LegacyUpgrade_FullLifecycle` |
 | `wemix/governance-contract/test/` | `gov_bind_test.go` | abigen 바인딩 정합성 |
-| `wemix/governance-contract/contracts/mock/` | `GovImpLegacy.sol`, `GovImpPreMarker.sol` | red→green 회귀 검증용 구(舊) 구현 픽스처. 수정 금지 — 취약했던 시점의 동작을 그대로 보존해야 테스트가 성립한다 |
+| `wemix/governance-contract/test/` | `bind_sync_test.go` | `wemix/bind`의 `Bin`이 Solidity 소스를 다시 컴파일한 결과와 같은지 (solc 메타데이터 제외) — `TestBindingsMatchSources`. solc 0.8.6을 받아 오고 OpenZeppelin 서브모듈이 있어야 한다 |
+| `wemix/governance-contract/` | `compiler_test.go` | `Pick`, `Merge`, 빈 OpenZeppelin 경로 거부 |
+| `core/vm/runtime/` | `wemix_croissant_test.go` | PUSH0 실행, CREATE/CREATE2 initcode 상한, random 값 없이 `DIFFICULTY` 실행 — `TestEIP3855Push0`, `TestEIP3860CreateOpcodeLimit`, `TestCroissantDifficultyOpcode` |
+| `wemix/governance-contract/contracts/mock/` | `GovImpLegacy.sol`, `GovImpPreMarker.sol` | red→green 회귀 검증용 구(舊) 구현 픽스처. 수정 금지 — 취약했던 시점의 동작을 그대로 보존해야 테스트가 성립한다. 바인딩 생성에는 쓰이지 않는다 |
 
 ### 3.3 전체 테스트 파일 목록 (패키지별)
 
@@ -404,11 +417,11 @@ func main() {
 | `accounts/abi/bind/backends` | `simulated_test.go` |
 | `accounts/keystore` | `account_cache_test.go`, `keystore_test.go`, `passphrase_test.go`, `plain_test.go` |
 
-#### cmd/ (2 패키지, 12 파일)
+#### cmd/ (2 패키지, 13 파일)
 
 | 패키지 | 파일 |
 |--------|------|
-| `cmd/gwemix` | `accountcmd_test.go`, `consolecmd_test.go`, `dao_test.go`, `genesis_test.go`, `governancedeploy_test.go`, `les_test.go`, `run_test.go`, `version_check_test.go` |
+| `cmd/gwemix` | `accountcmd_test.go`, **`chaincmd_import_test.go`**, `consolecmd_test.go`, `dao_test.go`, `genesis_test.go`, `governancedeploy_test.go`, `les_test.go`, `run_test.go`, `version_check_test.go` |
 | `cmd/utils` | `customflags_test.go`, `export_test.go`, `flags_test.go`, `prompt_test.go` |
 
 #### common/ (7 패키지, 15 파일)
@@ -443,18 +456,18 @@ func main() {
 |--------|------|
 | `contracts/checkpointoracle` | `oracle_test.go` |
 
-#### core/ (8 패키지, 56 파일)
+#### core/ (8 패키지, 60 파일)
 
 | 패키지 | 파일 |
 |--------|------|
-| `core` | `bench_test.go`, `block_validator_test.go`, `blockchain_repair_test.go`, `blockchain_sethead_test.go`, `blockchain_snapshot_test.go`, `blockchain_test.go`, `chain_indexer_test.go`, `chain_makers_test.go`, `dao_test.go`, `genesis_test.go`, `headerchain_test.go`, `rlp_test.go`, `state_processor_test.go`, `tx_list_test.go`, `tx_pool_feedelegation_test.go`, `tx_pool_test.go` |
+| `core` | `bench_test.go`, `block_validator_test.go`, `blockchain_repair_test.go`, `blockchain_sethead_test.go`, `blockchain_snapshot_test.go`, `blockchain_test.go`, `chain_indexer_test.go`, `chain_makers_test.go`, `dao_test.go`, `genesis_test.go`, `headerchain_test.go`, `rlp_test.go`, `state_processor_test.go`, `tx_list_test.go`, `tx_pool_feedelegation_test.go`, `tx_pool_test.go`, **`wemix_croissant_test.go`** |
 | `core/bloombits` | `generator_test.go`, `matcher_test.go`, `scheduler_test.go` |
 | `core/forkid` | `forkid_test.go` |
 | `core/rawdb` | `accessors_chain_test.go`, `accessors_indexes_test.go`, `chain_iterator_test.go`, `database_test.go`, `freezer_meta_test.go`, `freezer_table_test.go`, `freezer_test.go`, `freezer_utils_test.go`, `key_length_iterator_test.go`, `table_test.go` |
-| `core/state` | `iterator_test.go`, `state_object_test.go`, `state_test.go`, `statedb_test.go`, `sync_test.go`, `trie_prefetcher_test.go` |
+| `core/state` | `iterator_test.go`, `state_object_test.go`, `state_test.go`, `statedb_test.go`, `sync_test.go`, `trie_prefetcher_test.go`, **`wemix_croissant_test.go`** |
 | `core/state/snapshot` | `difflayer_test.go`, `disklayer_test.go`, `generate_test.go`, `holdable_iterator_test.go`, `iterator_test.go`, `snapshot_test.go` |
 | `core/types` | `block_test.go`, `bloom9_test.go`, `hashing_test.go`, `log_test.go`, `receipt_test.go`, `transaction_signing_test.go`, `transaction_test.go`, `types_test.go`, `wemix_txex_test.go` |
-| `core/vm` | `analysis_test.go`, `contracts_test.go`, `gas_table_test.go`, `instructions_test.go`, `interpreter_test.go` |
+| `core/vm` | `analysis_test.go`, `contracts_test.go`, `gas_table_test.go`, `instructions_test.go`, `interpreter_test.go`, `opcodes_test.go`, **`wemix_croissant_test.go`** |
 
 #### crypto/ (7 패키지, 18 파일)
 
@@ -468,7 +481,7 @@ func main() {
 | `crypto/secp256k1` | `secp256_test.go` |
 | `crypto/vrf` | `vrf_test.go` |
 
-#### eth/ (12 패키지, 31 파일)
+#### eth/ (12 패키지, 32 파일)
 
 | 패키지 | 파일 |
 |--------|------|
@@ -479,7 +492,7 @@ func main() {
 | `eth/fetcher` | `block_fetcher_test.go`, `tx_fetcher_cap_test.go`, `tx_fetcher_test.go` |
 | `eth/filters` | `api_test.go`, `bench_test.go`, `filter_system_test.go`, `filter_test.go` |
 | `eth/gasprice` | `feehistory_test.go`, `gasprice_test.go` |
-| `eth/protocols/eth` | `handler_test.go`, `handshake_test.go`, `peer_test.go`, `protocol_test.go`, `wemix_txex_sender_test.go` |
+| `eth/protocols/eth` | `handler_test.go`, `handler_zero_amount_test.go`, `handshake_test.go`, `peer_test.go`, `protocol_test.go`, `wemix_txex_sender_test.go` |
 | `eth/protocols/snap` | `range_test.go`, `sort_test.go`, `sync_test.go` |
 | `eth/tracers` | `api_test.go`, `tracers_test.go` |
 | `eth/tracers/js` | `tracer_test.go` |
@@ -566,11 +579,11 @@ func main() {
 |--------|------|
 | `node` | `api_test.go`, `config_test.go`, `node_example_test.go`, `node_test.go`, `rpcstack_test.go`, `utils_test.go` |
 
-#### p2p/ (12 패키지, 34 파일)
+#### p2p/ (12 패키지, 35 파일)
 
 | 패키지 | 파일 |
 |--------|------|
-| `p2p` | `dial_test.go`, `message_test.go`, `peer_test.go`, `server_test.go`, `transport_test.go`, `util_test.go` |
+| `p2p` | `dial_test.go`, `message_test.go`, `peer_ping_bound_test.go`, `peer_test.go`, `server_test.go`, `transport_test.go`, `util_test.go` |
 | `p2p/discover` | `table_test.go`, `table_util_test.go`, `v4_lookup_test.go`, `v4_udp_test.go`, `v5_udp_test.go` |
 | `p2p/discover/v4wire` | `v4wire_test.go` |
 | `p2p/discover/v5wire` | `crypto_test.go`, `encoding_test.go` |
@@ -583,11 +596,11 @@ func main() {
 | `p2p/nodestate` | `nodestate_test.go` |
 | `p2p/rlpx` | `buffer_test.go`, `rlpx_oracle_poc_test.go`, `rlpx_test.go` |
 
-#### params/ (1 패키지, 1 파일)
+#### params/ (1 패키지, 2 파일)
 
 | 패키지 | 파일 |
 |--------|------|
-| `params` | `config_test.go` |
+| `params` | `config_test.go`, **`wemix_croissant_test.go`** |
 
 #### rlp/ (1 패키지, 7 파일)
 
@@ -613,11 +626,11 @@ func main() {
 |--------|------|
 | `trie` | `database_test.go`, `encoding_test.go`, `iterator_test.go`, `node_test.go`, `proof_test.go`, `secure_trie_test.go`, `stacktrie_test.go`, `sync_test.go`, `trie_test.go`, `util_test.go` |
 
-#### wemix/ (2 패키지, 5 파일)
+#### wemix/ (2 패키지, 7 파일)
 
 | 패키지 | 파일 |
 |--------|------|
-| **`wemix`** | **`admin_test.go`**, **`etcd_test.go`**, **`rewards_test.go`**, **`sync_regression_test.go`** |
+| **`wemix`** | **`admin_test.go`**, **`etcd_test.go`**, **`getminers_rtt_race_test.go`**, **`offline_admin_test.go`**, **`rewards_test.go`**, **`sync_regression_test.go`** |
 | **`wemix/api`** | **`api_test.go`** |
 ---
 
@@ -629,7 +642,7 @@ go-ethereum 원본에 없는 Wemix 전용 패키지 및 파일.
 
 | 패키지 | 빌드 파일 수 | 설명 |
 |--------|---------|------|
-| `wemix` | 5 | wemixAdmin — 거버넌스 조회, etcd 마이닝 토큰, 보상 분배, 멤버십 동기화 |
+| `wemix` | 6 | wemixAdmin — 거버넌스 조회, etcd 마이닝 토큰, 보상 분배, 멤버십 동기화, 오프라인 import용 admin(`offline_admin.go`) |
 | `wemix/api` | 1 | `WemixMinerStatus` 타입 + 마이너 상태 이벤트 구독 API |
 | `wemix/bind` | 8 | abigen 생성 Go 바인딩 (Registry, Gov, Staking, BallotStorage, EnvStorage, NCPExit) — 수동 편집 금지 |
 | `wemix/metclient` | 2 | 트랜잭션 파라미터/유틸 헬퍼 (거버넌스 호출용) |
@@ -645,7 +658,7 @@ go-ethereum 원본에 없는 Wemix 전용 패키지 및 파일.
 | `core/types/feedelegate_dynamic_fee_tx.go` | `core/types` | Fee Delegation EIP-1559 트랜잭션 (Sender + FeePayer 이중 서명, TxType `0x16`) |
 | `eth/protocols/eth/wemix_handlers.go` | `eth/protocols/eth` | Wemix 전용 eth 프로토콜 메시지 핸들러 (`handleStatusEx` 등) |
 | `params/wemix_config.go` | `params` | Wemix Mainnet/Testnet 부트노드 + `WemixGenesisFile` 전역 |
-| `params/config.go` *(부분)* | `params` | `PangyoBlock`, `ApplepieBlock`, `BriocheBlock`, `CroissantBlock`, `BriocheConfig`, `IsPangyo/IsApplepie/IsBrioche/IsCroissant`, `Rules.IsPangyo/...` |
+| `params/config.go` *(부분)* | `params` | `PangyoBlock`, `ApplepieBlock`, `BriocheBlock`, `CroissantBlock`, `DalgonaBlock`, `BriocheConfig`, `IsPangyo/IsApplepie/IsBrioche/IsCroissant/IsDalgona`, `Rules.IsPangyo/...` |
 | `ethdb/rocksdb/*.go` | `ethdb/rocksdb` | RocksDB 백엔드 (Linux 빌드 시 정적 링크) |
 
 ### 4.3 geth 원본 파일 안의 Wemix 분기 (Partial)
@@ -659,7 +672,11 @@ go-ethereum 원본에 없는 Wemix 전용 패키지 및 파일.
 | `core/state_transition.go` | FeePayer 잔액 차감 |
 | `light/txpool.go` | 라이트 클라이언트 측 Fee Delegation 검증 |
 | `internal/ethapi/api.go` | `SignRawFeeDelegateTransaction` 등 RPC |
-| `miner/worker.go` | wemixminer 함수 변수 경유 보상/서명 주입, `commitWork`의 마이닝 토큰 획득 게이트(`isRunning()`), `timeIt` 블록 타임스탬프 결정 |
+| `miner/worker.go` | wemixminer 함수 변수 경유 보상/서명 주입, `commitWork`의 마이닝 토큰 획득 게이트(`isRunning()`)와 Dalgona 이후 채굴 중단, `timeIt` 블록 타임스탬프 결정 |
+| `consensus/ethash/consensus.go` | `verifyHeader`에서 Dalgona 이후 블록 거부, `VerifyBlockSig`로 등록 노드 서명 확인 |
+| `core/vm/jump_table.go`, `core/vm/interpreter.go`, `core/vm/eips.go`, `core/vm/gas_table.go` | Croissant 명령어 표(london + PUSH0 + EIP-3860). merge 표를 쓰지 않는다 |
+| `core/state/statedb.go` | `PrepareAccessList(rules, sender, coinbase, ...)` — Croissant에서 coinbase를 access list에 넣는다 (EIP-3651) |
+| `cmd/gwemix/chaincmd.go` | `importChain`이 PoA를 확인한 뒤 `wemix.StartOfflineAdmin`으로 admin을 띄운다 |
 
 ---
 
@@ -671,14 +688,14 @@ go-ethereum 원본에 없는 Wemix 전용 패키지 및 파일.
 |----------|----------:|--------:|------------:|----------:|
 | Root | 1 | 1 | — | — |
 | accounts/ | 9 | 50 | 5 | 21 |
-| cmd/ | 2 | 18 | 2 | 12 |
+| cmd/ | 2 | 18 | 2 | 13 |
 | common/ | 8 | 21 | 7 | 15 |
 | consensus/ | 5 | 18 | 3 | 7 |
 | console/ | 2 | 3 | 1 | 2 |
 | contracts/ | 2 | 2 | 1 | 1 |
-| core/ | 10 | 124 | 8 | 56 |
+| core/ | 10 | 124 | 8 | 60 |
 | crypto/ | 8 | 40 | 7 | 18 |
-| eth/ | 14 | 71 | 12 | 31 |
+| eth/ | 14 | 71 | 12 | 32 |
 | ethclient/ | 1 | 2 | 1 | 1 |
 | ethdb/ | 5 | 8 | 2 | 2 |
 | ethstats/ | 1 | 1 | 1 | 1 |
@@ -691,14 +708,14 @@ go-ethereum 원본에 없는 Wemix 전용 패키지 및 파일.
 | metrics/ | 4 | 35 | 2 | 19 |
 | miner/ | 1 | 5 | 1 | 4 |
 | node/ | 1 | 10 | 1 | 6 |
-| p2p/ | 13 | 47 | 12 | 34 |
-| params/ | 1 | 8 | 1 | 1 |
+| p2p/ | 13 | 47 | 12 | 35 |
+| params/ | 1 | 8 | 1 | 2 |
 | rlp/ | 2 | 9 | 1 | 7 |
 | rpc/ | 1 | 18 | 1 | 8 |
 | signer/ | 1 | 1 | 1 | 1 |
 | trie/ | 1 | 14 | 1 | 10 |
-| wemix/ | 5 | 17 | 2 | 5 |
-| **합계** | **120** | **630** | **86** | **309** |
+| wemix/ | 5 | 18 | 2 | 7 |
+| **합계** | **120** | **631** | **86** | **319** |
 
 ---
 
@@ -710,12 +727,15 @@ go-ethereum 원본에 없는 Wemix 전용 패키지 및 파일.
 | Pangyo | 0 | 10,000,000 | 거버넌스 활성화 임계 / 멤버십 운영 정책 |
 | Applepie | 20,476,911 | 26,240,268 | Fee Delegation 트랜잭션 활성화 (`feedelegate_dynamic_fee_tx.go`) |
 | Brioche | 53,525,500 (≈24-07-01 KST) | 59,414,700 (≈24-06-04 KST) | 블록 보상 halving 곡선 (`BriocheConfig.GetBriocheBlockReward`)이 `EnvStorageImp.getBlockRewardAmount()`를 대체 |
-| Croissant | **미설정 (nil)** | **미설정 (nil)** | WBFT 합의 전환 — 별도 빌드(go-wbft)에서 처리. `params/config.go`에 필드·`IsCroissant`·포크 순서 검사만 준비되어 있고 활성 블록은 아직 없음 |
+| Croissant | 134,004,000 (≈27-01-18 11:00:42 KST) | 138,903,600 (≈26-12-11 11:00:13 KST) | Shanghai의 EVM 변경 3건: EIP-3855(PUSH0), EIP-3860(initcode 상한 507,904 바이트·워드당 2 gas), EIP-3651(warm COINBASE). EIP-4895(출금)는 비컨 체인이 없어 제외. 상세는 go-wemix `docs/CROISSANT.md` |
+| Dalgona | **미설정 (nil)** | **미설정 (nil)** | WBFT 합의 전환 — 별도 빌드(go-wbft)에서 처리. go-wemix는 이 블록부터 채굴과 헤더 검증을 멈춘다. v0.11.0 전에는 이 포크가 `croissantBlock`이었다 |
 
 `Brioche` halving 파라미터 (Mainnet/Testnet 동일): `BlockReward = 1e18`, `HalvingPeriod = 63,115,200`, `HalvingTimes = 16`, `HalvingRate = 50`.
 `FinishRewardBlock`: Mainnet `2,467,714,000` (≈2101-01-01 KST) / Testnet `2,473,258,000` (≈2100-12-01 KST).
 
-> **주의**: `CheckCompatible`의 Croissant 에러 문자열은 `"Mont Blanc fork block"`으로 남아 있다 (`params/config.go:770`). 개발 이력상의 잔재이므로 로그를 grep할 때 유의.
+> `CheckCompatible`의 에러 문자열은 `"Croissant fork block"`, `"Dalgona fork block"`이다. v0.10.15까지 남아 있던 `"Mont Blanc fork block"`은 v0.11.0에서 고쳐졌다.
+>
+> `CheckConfigForkOrder`는 첫 줄에서 `nil`을 돌려준다(`// In wemix, this is not enforced.`). 포크 목록에 이름은 올라 있지만 순서를 검사하지 않는다.
 
 ---
 
@@ -739,8 +759,8 @@ go-ethereum 원본에 없는 Wemix 전용 패키지 및 파일.
 
 - 외부 의존성(third-party 모듈)은 이 목록에 포함되지 않는다. 전체 외부 의존성은 `go.mod` 참조 (module path: `github.com/ethereum/go-ethereum`, 선언 Go 버전 1.19).
 - `build/ci.go` 자체는 `//go:build none` 태그로 일반 빌드에서 제외되며 `go run`으로만 실행된다. Makefile은 이 파일의 wrapper다.
-- `wemix/governance-contract/`의 Solidity 소스와 `compiler.go`는 `go generate` 또는 `gwemix wemix deploy-governance` 워크플로우에서만 쓰이고, 일반 `make gwemix` 빌드에는 들어가지 않는다. 단, `wemix/bind/gen_*_abi.go`에 이미 컴파일된 ABI/바이트코드가 임베드되어 있다. GovImp의 바이트코드만은 mainnet 배포본인 `mock/GovImpLegacy.sol`(solc 0.8.2) 산출물이다.
-- `wemix/admin.go`는 약 42KB, `wemix/etcdutil.go`는 약 26KB, `wemix/sync.go`는 약 15KB의 단일 파일이다 (v0.10.15에서 미사용 함수를 지워 줄었다) — 수정 시 함수 단위로 신중하게 변경하고 무관한 영역 동시 편집을 피한다.
+- `wemix/governance-contract/`의 Solidity 소스와 `compiler.go`는 `go generate` 또는 `gwemix wemix deploy-governance` 워크플로우에서만 쓰이고, 일반 `make gwemix` 빌드에는 들어가지 않는다. 단, `wemix/bind/gen_*_abi.go`에 이미 컴파일된 ABI/바이트코드가 임베드되어 있다. 모든 바이트코드는 solc 0.8.6 산출물이고, 컨트랙트마다 OpenZeppelin 릴리스가 다르다 (`sources.go: buildGroups`).
+- `wemix/admin.go`는 약 43KB, `wemix/etcdutil.go`는 약 26KB, `wemix/sync.go`는 약 15KB의 단일 파일이다 (v0.10.15에서 미사용 함수를 지워 줄었다) — 수정 시 함수 단위로 신중하게 변경하고 무관한 영역 동시 편집을 피한다.
 - `wemix/sync_regression_test.go`(32KB)는 StatusEx 위조·workKey 오염 공격 체인의 **pre-fix 재현 / post-fix 방어**를 쌍으로 검증한다. 관련 코드(`eth/protocols/eth/wemix_handlers.go`, `wemix/sync.go`, `wemix/api/api.go`, `wemix/miner_limit.go`)를 수정하면 반드시 함께 실행할 것.
 
 ### 이 문서 재생성 방법
