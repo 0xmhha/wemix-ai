@@ -19,10 +19,10 @@ make devtools           # 코드 생성 도구 설치 (stringer, gencodec, proto
 ## 프로젝트 구조
 
 - 빌드 참여 파일 + 테스트 코드 목록: `.claude/docs/BUILD_SOURCE_FILES.md` 참조
-  (`gwemix` = 120 패키지 / 630 파일, 테스트 309개 / `logrot` = 1 파일 wrapper)
+  (`gwemix` = 120 패키지 / 631 파일, 테스트 319개 / `logrot` = 1 파일 wrapper)
 - 메인 클라이언트: `cmd/gwemix/` — `cmd/geth`를 가리키는 심볼릭 링크다. git log·diff에는 `cmd/geth/...` 경로로 찍힌다
 - 로그 로테이션: `cmd/logrot/` — 진입점만 있고 본체는 외부 모듈 `github.com/charlanxcc/logrot`
-- 합의/마이닝 토큰: `wemix/` (admin.go, etcdutil.go, sync.go, miner_limit.go, spinlock.go)
+- 합의/마이닝 토큰: `wemix/` (admin.go, etcdutil.go, sync.go, miner_limit.go, spinlock.go, offline_admin.go)
 - 거버넌스 Go 바인딩: `wemix/bind/gen_*_abi.go` *(수동 편집 금지 — abigen 재생성)*
 - 거버넌스 Solidity: `wemix/governance-contract/contracts/`
 
@@ -42,17 +42,21 @@ make devtools           # 코드 생성 도구 설치 (stringer, gencodec, proto
 - `core/types/feedelegate_dynamic_fee_tx.go` — Fee Delegation tx (TxType `0x16`)
 - `eth/protocols/eth/wemix_handlers.go` — Wemix 전용 eth 프로토콜 메시지 핸들러
 - `params/wemix_config.go` — Wemix 부트노드, `WemixGenesisFile` 전역
-- `params/config.go` *(부분)* — `Pangyo/Applepie/Brioche/Croissant` 하드포크, `BriocheConfig`
+- `params/config.go` *(부분)* — `Pangyo/Applepie/Brioche/Croissant/Dalgona` 하드포크, `BriocheConfig`
+- `core/vm/jump_table.go` *(부분)* — `newCroissantInstructionSet` (london 위에 PUSH0, EIP-3860)
 - `ethdb/rocksdb/*.go` — RocksDB 백엔드 (Linux 빌드만, `USE_ROCKSDB=YES`)
 
 ## 하드포크 히스토리
 
-Pangyo → Applepie → **Brioche** (블록 리워드 halving) → **Croissant** (WBFT 합의 전환 — 별도 빌드)
+Pangyo → Applepie → **Brioche** (블록 리워드 halving) → **Croissant** (Shanghai EVM 일부) → **Dalgona** (WBFT 합의 전환, 별도 빌드)
 
 - Pangyo: 초기 PoA 활성화 — Mainnet 0 / Testnet 10,000,000
 - Applepie: Fee Delegation 트랜잭션 활성화 — Mainnet 20,476,911 / Testnet 26,240,268
 - Brioche: 블록 리워드 halving 곡선 (`BriocheBlock`, `BriocheConfig`) — Mainnet 53,525,500 / Testnet 59,414,700
-- Croissant: WBFT 합의 전환 (go-wbft에서 처리) — **활성 블록 미설정(nil)**, 필드·`IsCroissant`·포크 순서 검사만 준비됨
+- Croissant: EIP-3855(PUSH0), EIP-3860(initcode 상한·과금), EIP-3651(warm COINBASE) — Mainnet 134,004,000 (예상 시각 2027-01-18) / Testnet 138,903,600 (예상 시각 2026-12-11). 상세는 go-wemix `docs/CROISSANT.md`
+- Dalgona: WBFT 합의 전환 (go-wbft에서 처리) — **활성 블록 미설정(nil)**. go-wemix는 이 블록부터 채굴(`commitWork`)과 헤더 검증(`ethash.verifyHeader`)을 멈춘다
+
+> v0.11.0 전에는 WBFT 전환 포크의 이름이 Croissant였다. 지금 `croissantBlock` 키는 EVM 포크를 켜고, WBFT 전환 키는 `dalgonaBlock`이다. 옛 의미로 쓴 사설망 genesis는 그대로 로드되지만 go-wemix를 멈추지 않고 EIP만 켠다.
 
 ## 핵심 용어
 
@@ -103,7 +107,12 @@ Pangyo → Applepie → **Brioche** (블록 리워드 halving) → **Croissant**
 | 마이닝 토큰 반환 | `commitWork`는 토큰을 잡은 직후 `defer`로 `AbandonMiningToken`을 건다. 블록을 봉인하지 못하고 빠져나가는 모든 경로(동기화로 워커 정지, etherbase 없음, 서명·봉인 실패)에서 토큰을 돌려준다. etcd 키는 자기 토큰 값일 때만 지운다 |
 | 워커 coinbase | `commitWork`는 `w.coinbase`를 직접 읽지 않고 `w.etherbase()`로 `w.mu` 잠금 아래에서 한 번 읽는다. `setEtherbase`와 레이스가 난다 |
 | 워커 프리페처 | PoA `commitWork`는 `prepareWork` 직후 `defer work.discard()`를 건다. 이 work는 동기로 봉인되고 `w.current`에 남지 않아서, 빼면 블록마다 subfetcher 고루틴이 샌다 |
-| getMiners 집계 | 한 검증자의 `StatusEx`는 한 번만 센다. 같은 응답을 반복해 `findConsensusBlock` 과반을 혼자 채우는 것을 막는다. 받은 status는 `Clone()` 후 `RttMs`를 쓴다 |
+| getMiners 집계 | 한 검증자의 `StatusEx`는 한 번만 센다. 같은 응답을 반복해 `findConsensusBlock` 과반을 혼자 채우는 것을 막는다. 받은 status는 `rttFromFeed`가 `Clone()`한 뒤 `RttMs`를 쓴다. 피드가 같은 포인터를 모든 구독자에게 넘긴다 |
+| admin 초기화 전 호출 | `calculateRewards`는 admin이 없으면 `ErrNotInitialized`, `verifyBlockSig`는 `false`를 돌려준다. 서명을 검사 없이 통과시키지 말 것. `Info`(contracts), `update`·`addPeer`(nodeInfo)도 로드 전이면 일찍 반환한다 |
+| 오프라인 import | `gwemix import`는 PoA(`--consensusmethod 2`)만 받고, 노드를 만들기 전에 거부한다. 블록 검증은 `StartOfflineAdmin`이 띄운 in-process RPC로 거버넌스를 읽는다 |
+| 헤더 요청 | `serviceContiguousBlockHeaderQuery`는 `count == 0`이면 빈 응답을 준다. `ReadHeaderRange`의 freezer 읽기 버퍼는 `maxHeaderRangeBytes`(8 MiB)로 묶는다 |
+| p2p ping | 받은 ping의 pong은 크기 16짜리 `pingRecv` 채널을 거쳐 `pingLoop` 하나가 보낸다. ping마다 고루틴을 띄우던 방식으로 되돌리지 말 것 |
+| Croissant 명령어 표 | `newCroissantInstructionSet`은 merge 표가 아니라 **london 표** 위에 만든다. PoA 헤더에는 random 값이 없어서, merge 표의 `PREVRANDAO`(0x44)를 실행하면 nil 역참조로 노드가 죽는다 |
 | TransactionsEx 발신자 | `TxExs2Txs`는 피어가 보낸 `From`을 sender 캐시에 넣지 않는다. sender는 언제나 서명에서 복구한다 |
 | tx 공지 상한 | 피어별 공지가 `maxTxAnnounces`를 넘으면 `ann.hashes[:maxTxAnnounces-used]`로 남은 자리만 받는다. `want-maxTxAnnounces`로 자르던 버그로 되돌리지 말 것. 앞의 `used >= maxTxAnnounces` 검사가 음수 슬라이스를 막는다 |
 | 코인베이스 캐시 | `getCoinbaseEnodeCache`는 거버넌스 노드 수가 0 이하이면 캐시하지 않고 `ErrNotInitialized`를 돌려준다. 빈 목록을 캐시하면 `nextMinerCandidates`에서 0 나눗셈 panic이 난다 |
@@ -116,22 +125,29 @@ Pangyo → Applepie → **Brioche** (블록 리워드 halving) → **Croissant**
 | AccessList 복사 | `SetSenderTx`는 `make` 후 `copy` — 사전 할당 없으면 전부 유실 |
 | Fee Delegation 강등 | `demoteUnexecutables`는 `list.Remove`가 함께 빼낸 후속 nonce tx를 다시 큐에 넣는다. 수수료 대납자가 못 내는 후속 tx는 버린다. eviction 루프는 비워진 큐를 건너뛴다 |
 | 거버넌스 임의 실행 | `addProposalToExecute` / `BallotTypes.Execute` / `createBallotForExecute`는 의도적 제거. 복원 금지 |
-| mock 픽스처 | `wemix/governance-contract/contracts/mock/*.sol`은 버그 보존용 red→green 픽스처 — 수정 금지. `GovImpLegacy.sol`은 GovImp 바인딩 바이트코드의 원본이기도 하다 |
-| GovImp 바인딩 바이트코드 | `gen_gov_abi.go`의 GovImp `Bin`은 mainnet에 배포된 `mock/GovImpLegacy.sol`을 solc 0.8.2로 컴파일한 것이다. ABI는 `GovImp.sol`에서 온다(`ReplaceCode`). 0.8.14 산출물로 덮어쓰지 말 것 |
+| mock 픽스처 | `wemix/governance-contract/contracts/mock/*.sol`은 버그 보존용 red→green 픽스처 — 수정 금지. 테스트에서만 컴파일되고 바인딩에는 들어가지 않는다 |
+| 거버넌스 바인딩 바이트코드 | `wemix/bind/gen_*_abi.go`의 모든 `Bin`은 solc 0.8.6 산출물이다. 배포된 컨트랙트는 온체인 코드를 만든 OpenZeppelin 릴리스로 컴파일한다(`sources.go: buildGroups`). GovImp만 아직 배포되지 않은 다음 구현(`GovImp.sol`)이다. `TestBindingsMatchSources`가 메타데이터를 뺀 바이트코드를 소스와 비교하니, 바인딩만 손으로 고치거나 다른 solc·OZ로 만들지 말 것 |
 
 관련 회귀 테스트: `wemix/sync_regression_test.go`, `wemix/etcd_test.go`, `wemix/api/api_test.go`,
-`wemix/admin_test.go`, `core/types/transaction_test.go`, `core/types/wemix_txex_test.go`,
-`core/tx_pool_feedelegation_test.go`, `core/block_validator_test.go`, `miner/worker_test.go`,
+`wemix/admin_test.go`, `wemix/offline_admin_test.go`, `wemix/getminers_rtt_race_test.go`,
+`core/types/transaction_test.go`, `core/types/wemix_txex_test.go`,
+`core/tx_pool_feedelegation_test.go`, `core/block_validator_test.go`, `core/rawdb/accessors_chain_test.go`,
+`core/wemix_croissant_test.go`, `core/vm/wemix_croissant_test.go`, `core/vm/runtime/wemix_croissant_test.go`,
+`core/state/wemix_croissant_test.go`, `params/wemix_croissant_test.go`, `miner/worker_test.go`,
 `miner/worker_wemix_mining_abandon_test.go`, `eth/protocols/eth/wemix_txex_sender_test.go`,
+`eth/protocols/eth/handler_zero_amount_test.go`, `p2p/peer_ping_bound_test.go`,
 `eth/ethconfig/config_rpcgascap_test.go`, `eth/fetcher/tx_fetcher_cap_test.go`,
+`cmd/gwemix/chaincmd_import_test.go`,
 `ethdb/rocksdb/rocksdb_iterator_next_test.go` (`-tags rocksdb` 필요, CI에서 돌지 않음),
-`wemix/governance-contract/test/gov_test.go`
+`wemix/governance-contract/test/gov_test.go`, `wemix/governance-contract/test/bind_sync_test.go`
 
 ## 코드 컨벤션
 
 - Go 코드: geth 컨벤션 준수 (gofmt, goimports, errcheck)
-- Solidity: solc **0.8.14 고정** (`DefaultSolcVersion`, `wemix/governance-contract/compiler.go`).
-  예외는 GovImp 바인딩 바이트코드 하나다. `contracts/abigen.go`가 `mock/GovImpLegacy.sol`을 0.8.2로 컴파일해 넣는다
+- Solidity: solc **0.8.6 고정** (`solcVersion`, `wemix/governance-contract/compiler.go`). 예외 없이 모든 바인딩에 적용된다.
+  OpenZeppelin은 두 벌이다. Gov·GovImp·Staking·EnvStorage(Imp)는 contracts v4.6.0 / upgradeable v4.7.0,
+  Registry·NCPExit(Imp)·StakingImp·BallotStorage(Imp)는 v4.9.6 서브모듈로 컴파일한다
+- 컨트랙트를 Croissant 전에 배포하면 `evmVersion`은 paris 이하로 둔다. 0.8.20 이상 solc의 기본값은 PUSH0을 내보낸다. Croissant 뒤에도 shanghai까지만 된다 (cancun 이상 옵코드 없음)
 - UUPS 호환성: 스토리지 슬롯 레이아웃 보존, 새 변수는 항상 맨 뒤 추가
 
 ## Claude Code 도구

@@ -89,7 +89,12 @@ make test-short 2>&1 | tail -50
 특히 다음 패키지가 변경되면 추가 단위 테스트:
 - `wemix/` → `go test -short -count=1 ./wemix/...`
 - `core/types/` → `go test -short -count=1 ./core/types/...` (Fee Delegation 회귀)
-- `params/` → `go test -short -count=1 ./params/...` (하드포크 호환성)
+- `params/` → `go test -short -count=1 ./params/...` (하드포크 호환성, Croissant 활성 블록)
+- `core/vm/`, `core/state/`, `core/state_transition.go`, `core/tx_pool.go`, `light/txpool.go` → `go test -short -count=1 -run 'Croissant|EIP3855|EIP3860|EIP3651|MaxInitCode|PrepareAccessList|IsPush' ./params/ ./core/ ./core/state/ ./core/vm/...` (Croissant EIP)
+- `p2p/peer.go` → `go test -short -count=1 ./p2p/` (ping 고루틴 상한)
+- `core/rawdb/` → `go test -short -count=1 -run TestReadHeaderRange ./core/rawdb/` (freezer 읽기 버퍼 상한)
+- `cmd/gwemix/chaincmd.go`, `wemix/offline_admin.go` → `go test -short -count=1 -run TestImport ./cmd/gwemix/` 와 `./wemix/...` (오프라인 import)
+- `wemix/bind/`, `wemix/governance-contract/` → `go test -count=1 -run TestBindingsMatchSources ./wemix/governance-contract/test/` (solc 다운로드와 OpenZeppelin v4.9.6 서브모듈이 필요하다. 못 돌렸으면 보고서에 적는다)
 - `miner/` → `go test -short -count=1 ./miner/...` (토큰 획득 게이트·반환, coinbase 레이스, 프리페처 누수, 타임스탬프 하한, 블록 크기 상한)
 - `core/block_validator.go` → `go test -short -count=1 -run TestValidateBody ./core/` (EIP-7934 블록 크기 상한)
 - `core/tx_pool.go` → `go test -short -count=1 -run TestFeeDelegation ./core/` (Fee Delegation 강등·eviction)
@@ -118,7 +123,7 @@ make test-short 2>&1 | tail -50
 |------|------|--------|
 | 합의 안전성 | 마이닝 토큰 누락·이중 발급, etcd 락 race | critical |
 | 거버넌스 일관성 | Registry 우회, 컨트랙트 주소 하드코딩, UUPS 깨짐 | critical |
-| 하드포크 게이팅 | `IsApplepie/IsBrioche/IsPangyo/IsCroissant` 누락 분기 | critical |
+| 하드포크 게이팅 | `IsApplepie/IsBrioche/IsPangyo/IsCroissant/IsDalgona` 누락 분기, Croissant 명령어 표의 기반(london) 변경 | critical |
 | 보상 분배 | %·반올림 오류, fees 이중 계산, Brioche 곡선 분기 누락 | critical |
 | 보안 | Fee Delegation 서명 검증, 입력 검증, RPC 권한 | critical |
 | 성능 | EnvStorage 호출 캐싱 누락, 매 블록 N+1 | warning |
@@ -131,7 +136,7 @@ make test-short 2>&1 | tail -50
 
 - 변경 파일이 **Wemix 고유 코드** (`.claude/docs/BUILD_SOURCE_FILES.md` §3)에 해당하는지 먼저 분류
 - 거버넌스 컨트랙트 ABI 변경 시: Go 바인딩 재생성 여부, 제네시스 alloc 영향, UUPS 업그레이드 호환성 검토
-- 하드포크 추가/변경 시: `CheckConfigForkOrder`, `CheckCompatible`, `Rules` 갱신 확인
+- 하드포크 추가/변경 시: `CheckConfigForkOrder`, `CheckCompatible`, `Rules` 갱신 확인. `CheckConfigForkOrder`는 순서를 실제로 검사하지 않으므로 블록 순서는 직접 확인
 - Fee Delegation 변경 시: Sender/FeePayer 서명 분리, Applepie 게이팅 확인
 
 ### 3.3 변경 파일별 분석

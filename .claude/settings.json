@@ -39,6 +39,8 @@
       "Bash(go test -short -count=1 ./eth/protocols/eth/...)",
       "Bash(go test -short -count=1 ./eth/ethconfig/...)",
       "Bash(go test -short -count=1 ./eth/fetcher/...)",
+      "Bash(go test -short -count=1 ./p2p/...)",
+      "Bash(go test -short -count=1 ./cmd/gwemix/...)",
       "Bash(go list -deps ./cmd/gwemix/...)",
       "Bash(golangci-lint run *)",
       "Bash(gh pr view *)",

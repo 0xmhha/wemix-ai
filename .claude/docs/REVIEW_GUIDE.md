@@ -28,7 +28,9 @@ geth 원본에 없는 Wemix 전용 코드.
 | `core/types/feedelegate_dynamic_fee_tx.go` | Fee Delegation tx (TxType `0x16`) |
 | `eth/protocols/eth/wemix_handlers.go` | Wemix 전용 eth 프로토콜 메시지 핸들러 |
 | `params/wemix_config.go` | Wemix 부트노드 + `WemixGenesisFile` 전역 |
-| `params/config.go` *(부분)* | `Pangyo/Applepie/Brioche/Croissant` 하드포크, `BriocheConfig` |
+| `params/config.go` *(부분)* | `Pangyo/Applepie/Brioche/Croissant/Dalgona` 하드포크, `BriocheConfig` |
+| `core/vm/jump_table.go` *(부분)* | `newCroissantInstructionSet` — london 표 + PUSH0 + EIP-3860 (merge 표가 아니다) |
+| `wemix/offline_admin.go` | 노드 없이 도는 `gwemix import`용 admin. `BlockChain`에서 답하는 in-process RPC |
 | `ethdb/rocksdb/*.go` | RocksDB 백엔드 (Linux 빌드만). cgo 수명 주의, 테스트는 CI 밖 (`CLAUDE_DEV_GUIDE.md` §2) |
 
 ## 질문 유형별 탐색 가이드
@@ -106,7 +108,10 @@ miner.Start()
 1. `NodeName`은 `wemixminer.NodeNameForPeerID(peer.ID())` 거버넌스 조회 결과로만 결정 (페이로드 값 신뢰 금지)
 2. RLP에서 생략된 `*big.Int`(`LatestBlockHeight`, `LatestBlockTd`, `RttMs`)의 nil 가드는 **핸들러 경계**에서
 3. `wemixWorkKey` 기록 전 도달성 / 해시·높이 정합 / 높이 역행 3중 검증 + `etcdResetWork` CAS
-4. `getMiners`는 검증자 하나의 응답을 한 번만 센다. 받은 status는 `Clone()` 후 `RttMs`를 쓴다 (`wemix/admin_test.go`)
+4. `getMiners`는 검증자 하나의 응답을 한 번만 센다. 받은 status는 `rttFromFeed`가 `Clone()`한 뒤 `RttMs`를 쓴다 (`wemix/admin_test.go`, `wemix/getminers_rtt_race_test.go`)
+5. admin이 아직 없으면 `verifyBlockSig`는 `false`, `calculateRewards`는 `ErrNotInitialized`다. `Info`, `update`, `addPeer`도 로드 전이면 일찍 반환한다 (`wemix/offline_admin_test.go`, `wemix/admin_test.go`)
+
+피어 요청의 자원 상한도 같은 경계에 있다. 헤더 0개 요청에는 빈 응답, `ReadHeaderRange`의 freezer 버퍼는 `maxHeaderRangeBytes`(8 MiB), 받은 ping의 pong은 `pingLoop` 하나가 보낸다 (`CLAUDE_DEV_GUIDE.md` §15).
 
 같은 원칙이 tx 전파에도 있다. `TransactionsEx`의 `From`은 피어 입력이므로 `TxExs2Txs`가 버리고, sender는 서명에서 복구한다 (`eth/protocols/eth/wemix_txex_sender_test.go`).
 
@@ -118,6 +123,13 @@ miner.Start()
 4. 토큰을 잡은 뒤 블록 없이 빠져나가면 `defer`된 `AbandonMiningToken`이 토큰을 돌려준다. 회귀 테스트는 `miner/worker_wemix_mining_abandon_test.go`
 5. coinbase는 `w.etherbase()`로 잠금 아래에서 읽는다. `-race`로 `TestCommitWorkCoinbaseRace`를 돌릴 것
 6. PoA `commitWork`는 `defer work.discard()`로 프리페처를 멈춘다. work가 `w.current`에 남지 않아서 다른 곳에서 멈춰 주지 않는다 (`TestCommitWorkPrefetcherCleanup`)
+7. `commitWork`는 `IsDalgona(height)`이면 채굴하지 않는다. `commitEx`는 `env.till`이 nil(PoW uncle 경로)이면 기다리지 않는다
+
+**EVM / Croissant** — `core/vm/`, `core/state_transition.go`, `core/tx_pool.go`, `light/txpool.go`, `core/state/statedb.go`를 건드리면 Croissant 테스트(`go test -run 'Croissant|EIP3855|EIP3860|EIP3651|MaxInitCode|PrepareAccessList' ./params/ ./core/ ./core/state/ ./core/vm/...`)를 돌릴 것:
+
+1. `newCroissantInstructionSet`은 london 표 위에 만든다. merge 표의 `PREVRANDAO`(0x44)는 PoA에서 nil 역참조로 노드를 죽인다
+2. 새 EVM 동작은 `Rules.IsCroissant`(블록 번호 게이트)로 가른다. go-wemix 포크는 모두 블록 번호 기준이다. go-ethereum의 timestamp 포크(`IsShanghai` 등)는 go-wemix에 없다
+3. initcode 상한은 `core.CheckInitCodeSize` 한 곳에서 state transition, txpool, light txpool이 같이 쓴다
 
 ### 유형 5: 거버넌스 컨트랙트 질문
 
@@ -143,7 +155,7 @@ wemix/governance-contract/contracts/ (Solidity 소스):
   abstract/BallotEnums.sol            — 발의 종류 enum (Execute 제거됨)
   interface/I*.sol                    — 인터페이스
   NCPExit.sol / NCPExitImp.sol        — NCP 퇴출 (UUPS, Pangyo 이후)
-  mock/GovImpLegacy.sol               — red→green 회귀 픽스처 (수정 금지)
+  mock/GovImpLegacy.sol               — red→green 회귀 픽스처 (수정 금지, 바인딩에는 안 쓰임)
   mock/GovImpPreMarker.sol            — 노드 마커 미설정 픽스처 (수정 금지)
 ```
 
@@ -152,6 +164,7 @@ wemix/governance-contract/contracts/ (Solidity 소스):
 - `removeMember` 인덱스 해석은 staker가 아닌 **실제 reward/voter 주소** 기준
 - W1G-01~04 불변식 (실행 시점 노드 유일성 재검증 / 마지막 멤버 보호 / 마커 보존 & 1..N 인덱스 / staker 키 요구)
 - `mock/*.sol`은 버그를 보존하는 픽스처 — "고치면" 회귀 테스트가 무의미해짐
+- 바인딩 `Bin`은 모두 solc 0.8.6 + 컨트랙트별 OpenZeppelin 릴리스(`sources.go: buildGroups`) 산출물이다. `gen_*_abi.go`가 바뀐 PR은 `TestBindingsMatchSources`(`test/bind_sync_test.go`)가 통과하는지 본다
 
 상세 흐름: `.claude/docs/GOVERNANCE_FLOW.md`
 
@@ -229,7 +242,7 @@ wemix/governance-contract/contracts/ (Solidity 소스):
 | 합의 안전성 | 마이닝 토큰 누락·이중 발급, etcd 락 race, `wemixWorkKey` 무검증 기록 | critical |
 | 합의 입력 신뢰 | `StatusEx` 페이로드 값 신뢰(NodeName 사칭), RLP nil 필드 미가드 | critical |
 | 거버넌스 일관성 | Registry 우회 직접 주소 사용, UUPS 깨짐, 임의 calldata 실행 경로 부활 | critical |
-| 하드포크 게이팅 | `IsApplepie/IsBrioche/IsPangyo/IsCroissant` 누락 분기 | critical |
+| 하드포크 게이팅 | `IsApplepie/IsBrioche/IsPangyo/IsCroissant/IsDalgona` 누락 분기, Croissant 명령어 표를 merge 표 위에 만드는 변경 | critical |
 | 보상 분배 정확성 | %·반올림 오류, fees 이중 계산, halving 횟수 off-by-one | critical |
 | 보안 | Fee Delegation 서명 검증(`RecoverFeePayer` 우회), 입력 검증, RPC 권한 | critical |
 | 성능 | EnvStorage 호출 캐싱 누락, 매 블록 N+1 | warning |
@@ -244,7 +257,7 @@ wemix/governance-contract/contracts/ (Solidity 소스):
 ## 분석 결과
 
 ### 대상
-- 파일: `wemix/admin.go:794`
+- 파일: `wemix/admin.go:765`
 - 함수: `distributeRewards(height *big.Int, rp *rewardParameters, blockReward *big.Int, fees *big.Int)`
 
 ### 동작
