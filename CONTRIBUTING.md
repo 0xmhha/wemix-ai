@@ -51,7 +51,7 @@ The docs live in `.claude/docs/`. A few rules:
 - **Keyword index** — `.claude/commands/wemix-review-code.md` and `.claude/skills/wemix-governance-workflow/SKILL.md` reference the docs by path. Update them whenever you add or rename a section.
 - **Test before opening a PR** — Install locally with `install-local.sh`, open Claude Code in go-wemix, and confirm `/wemix-review-code` and the `wemix-governance-workflow` skill behave as expected with the changed content.
 - **`CLAUDE.md`** — Project-level context doc. Edit only for project-scope changes (new docs added, install path changes, etc.).
-- **`.claude/settings.json`** — Hooks and Bash allowlist. Add new allowlist entries when introducing new tooling; keep hook payloads under 1KB.
+- **`.claude/settings.json`** — Bash allowlist. Add new allowlist entries when introducing new tooling. Do not add hooks here: the file is copied into every go-wemix checkout, and a broken hook runs on every tool call. If a hook is needed, the `matcher` must be a tool name or tool-name regex (`Edit|Write`, `Bash`), and a PreToolUse hook must not echo its input back on stdout.
 
 ## Updating Install Scripts
 
