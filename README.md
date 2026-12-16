@@ -24,7 +24,7 @@ When installed into the go-wemix project root, Claude Code gains accurate unders
 ## What This Provides
 
 - **Project Context** (`CLAUDE.md`) — Project overview, build, hardfork chain, go-wemix-specific code map, and a security-invariant table of defenses that must not be reverted
-- **Settings** (`.claude/settings.json`) — Hooks (auto-generated file warnings, pre-commit reminder) and approved Bash command allowlist (make / go test / golangci-lint / gh / git)
+- **Settings** (`.claude/settings.json`) — Approved Bash command allowlist (make / go test / golangci-lint / gh / git)
 - **Code Review Command** (`.claude/commands/wemix-review-code.md`) — `/wemix-review-code` slash command with project context loading
 - **PR Reviewer Agent** (`.claude/agents/pr-reviewer.md`) — Sub-agent that auto-detects project analysis tools (golangci-lint, Makefile, .claude/docs) and runs structured PR reviews
 - **Governance Workflow Skill** (`.claude/skills/wemix-governance-workflow/`) — End-to-end workflow for Solidity → solc 0.8.6 (per-contract OpenZeppelin release, bytecode checked by `TestBindingsMatchSources`) → abigen → Registry/Gov deploy
@@ -148,7 +148,7 @@ Layer 7: 검증 (build / lint / test)
 go-wemix/
 ├── CLAUDE.md                                  # Project context for Claude Code
 └── .claude/
-    ├── settings.json                          # Hooks + Bash allowlist
+    ├── settings.json                          # Bash allowlist
     ├── agents/
     │   └── pr-reviewer.md                     # Auto-detecting PR review sub-agent
     ├── commands/
@@ -192,7 +192,7 @@ Or run locally:
 5. **Terminology-accurate** — `wemixgov` not `systemcontracts`, `gwemix` not `gstable`, `wemixAdmin` not `bridgeAdmin`
 6. **Index-driven** — Question classifier + keyword → file → heading lookup; references load only when needed
 7. **Regression-resistant** — Documents the defenses that already shipped *and the mitigations that were deliberately rejected*, so a plausible-looking "improvement" doesn't reintroduce a known vulnerability or a known false-positive
-8. **Safe-by-default settings** — Hooks warn before editing auto-generated files (`wemix/bind/gen_*_abi.go`) and embedded genesis (`core/wemix_genesis.go`)
+8. **Rules in context, not hooks** — `CLAUDE.md` states which files are generated (`wemix/bind/gen_*_abi.go`) or live-network state (`core/wemix_genesis.go`); settings carry no hooks
 
 ## Contributing
 
