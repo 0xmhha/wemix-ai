@@ -89,7 +89,9 @@ make test-short 2>&1 | tail -50
 특히 다음 패키지가 변경되면 추가 단위 테스트:
 - `wemix/` → `go test -short -count=1 ./wemix/...`
 - `core/types/` → `go test -short -count=1 ./core/types/...` (Fee Delegation 회귀)
-- `params/` → `go test -short -count=1 ./params/...` (하드포크 호환성, Croissant 활성 블록)
+- `params/`, `core/genesis.go` → `go test -short -count=1 ./params/...` 와 `go test -short -count=1 -run Brioche ./core/` (하드포크 호환성, Croissant 활성 블록, Dalgona·ProvisionalWBFT 게이팅, Brioche 설정 검증)
+- `consensus/ethash/`, `consensus/misc/`, `wemix/rewards/`, `wemix/state_caller.go`, `core/chain_makers.go` → `go test -short -count=1 -run 'Dalgona|SPoA|CalcBaseFeeWemixFloor|FakeChainReader|BlockStateCaller|CalculateRewards|ParentState' ./consensus/... ./core/ ./miner/ ./wemix/` (타임스탬프 하한, 보상 파라미터 조회. `./wemix/` 테스트는 로컬 포트를 연다. 샌드박스에서 `bind: operation not permitted`로 실패하면 코드 문제가 아니라고 보고서에 적는다)
+- `eth/gasprice/` → `go test -short -count=1 ./eth/gasprice/...` (`eth_feeHistory`의 거버넌스 조회 횟수, 백분위 상한)
 - `core/vm/`, `core/state/`, `core/state_transition.go`, `core/tx_pool.go`, `light/txpool.go` → `go test -short -count=1 -run 'Croissant|EIP3855|EIP3860|EIP3651|MaxInitCode|PrepareAccessList|IsPush' ./params/ ./core/ ./core/state/ ./core/vm/...` (Croissant EIP)
 - `p2p/peer.go` → `go test -short -count=1 ./p2p/` (ping 고루틴 상한)
 - `core/rawdb/` → `go test -short -count=1 -run TestReadHeaderRange ./core/rawdb/` (freezer 읽기 버퍼 상한)
@@ -97,7 +99,7 @@ make test-short 2>&1 | tail -50
 - `wemix/bind/`, `wemix/governance-contract/` → `go test -count=1 -run TestBindingsMatchSources ./wemix/governance-contract/test/` (solc 다운로드와 OpenZeppelin v4.9.6 서브모듈이 필요하다. 못 돌렸으면 보고서에 적는다)
 - `miner/` → `go test -short -count=1 ./miner/...` (토큰 획득 게이트·반환, coinbase 레이스, 프리페처 누수, 타임스탬프 하한, 블록 크기 상한)
 - `core/block_validator.go` → `go test -short -count=1 -run TestValidateBody ./core/` (EIP-7934 블록 크기 상한)
-- `core/tx_pool.go` → `go test -short -count=1 -run TestFeeDelegation ./core/` (Fee Delegation 강등·eviction)
+- `core/tx_pool.go` → `go test -short -count=1 -run 'TestFeeDelegation|TestRemote' ./core/` (Fee Delegation 강등·eviction, remote tx 진입 검사)
 - `eth/protocols/eth/` → `go test -short -count=1 ./eth/protocols/eth/...` (TransactionsEx 발신자, 메시지 크기 상한)
 - `eth/ethconfig/` → `go test -short -count=1 ./eth/ethconfig/...` (RPC 가스 상한 기본값)
 - `eth/fetcher/` → `go test -short -count=1 ./eth/fetcher/...` (피어별 tx 공지 상한)
@@ -123,10 +125,10 @@ make test-short 2>&1 | tail -50
 |------|------|--------|
 | 합의 안전성 | 마이닝 토큰 누락·이중 발급, etcd 락 race | critical |
 | 거버넌스 일관성 | Registry 우회, 컨트랙트 주소 하드코딩, UUPS 깨짐 | critical |
-| 하드포크 게이팅 | `IsApplepie/IsBrioche/IsPangyo/IsCroissant/IsDalgona` 누락 분기, Croissant 명령어 표의 기반(london) 변경 | critical |
-| 보상 분배 | %·반올림 오류, fees 이중 계산, Brioche 곡선 분기 누락 | critical |
+| 하드포크 게이팅 | `IsApplepie/IsBrioche/IsPangyo/IsCroissant/IsDalgona/IsProvisionalWBFT` 누락 분기나 혼동(WBFT 전환은 `IsProvisionalWBFT`), Croissant 명령어 표의 기반(london) 변경 | critical |
+| 보상 분배 | %·반올림 오류, fees 이중 계산, Brioche 곡선 분기 누락, 상태 읽기 실패를 `ErrNotInitialized`로 삼키는 변경 | critical |
 | 보안 | Fee Delegation 서명 검증, 입력 검증, RPC 권한 | critical |
-| 성능 | EnvStorage 호출 캐싱 누락, 매 블록 N+1 | warning |
+| 성능 | EnvStorage 호출 캐싱 누락, 매 블록 N+1, 블록 범위 RPC에서 블록마다 거버넌스 조회 | warning |
 | 동시성 | wemixAdmin 필드 race, spinlock 누락, etcd 콜백 deadlock | critical |
 | 스타일 | 네이밍, 가독성, geth 코드 컨벤션 | suggestion |
 | 테스트 | rewards_test, simulated backend, txpool 검증 | warning |

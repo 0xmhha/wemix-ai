@@ -18,14 +18,15 @@ type ChainConfig struct {
     ApplepieBlock  *big.Int  // Fee Delegation 활성
     BriocheBlock   *big.Int  // 보상 곡선 변경
     CroissantBlock *big.Int  // EIP-3855/3860/3651 (Mainnet 134,004,000 / Testnet 138,903,600)
-    DalgonaBlock   *big.Int  // WBFT 전환 (Mainnet/Testnet 모두 아직 nil)
+    DalgonaBlock   *big.Int  // SPoA 타임스탬프 하한, 부모 상태에서 보상 파라미터 조회 (Mainnet/Testnet 모두 아직 nil)
+    ProvisionalWBFTBlock *big.Int  // WBFT 전환. 이름과 일정은 임시 (Mainnet/Testnet 모두 아직 nil)
 
     Brioche *BriocheConfig    // halving 파라미터
     // ...
 }
 ```
 
-### BriocheConfig (`params/config.go:436~`)
+### BriocheConfig (`params/config.go:441~`)
 
 ```go
 type BriocheConfig struct {
@@ -237,6 +238,27 @@ EnvStorageImp.GetGasLimitAndBaseFee(opts)   → (gasLimit, baseFeeMaxChangeRate,
 EnvStorageImp.GetMaxBaseFee(opts)           → maxBaseFee
 ```
 
+### 매 블록 보상 파라미터 조회 (`wemix/admin.go:calculateRewards`)
+
+보상 계산에 쓰는 거버넌스 값은 처리 중인 블록 번호에 따라 다른 경로로 읽는다 (#210). 읽는 항목과 분배 공식은 같다.
+
+```
+ethash.Finalize → accumulateRewards
+  → wemix/rewards: CalculateRewards(chain, header, state.Database(), addBalance)
+    → wemix/admin.go: calculateRewards
+        ├─ Dalgona 전: calculateRewardsLegacy
+        │     getRewardParams → GetGovContractsByOwner → 노드 RPC의 eth_call (번호 - 1)
+        │     프록시 주소는 latest 블록에서 찾는다
+        └─ Dalgona부터: calculateRewardsFromParent
+              getRewardParamsFromCaller → GetGovCallersByOwner → blockStateCaller (부모 상태에 StaticCall)
+              프록시 주소도 부모 블록에서 찾는다
+    → readRewardParams (두 경로 공통) → calculateRewardsWithParams → distributeRewards
+```
+
+- `GetGovCallersByOwner`와 `GovCallers`(`wemix/bind/structs.go`)는 읽기 전용이다. `bind.ContractCaller`만 받으므로 트랜잭션을 보낼 수 없다.
+- 보상 계산에 거버넌스 값을 더 쓰려면 `readRewardParams`에 넣는다. 한쪽 경로에만 넣으면 포크 전후 결과가 갈린다.
+- 실패 처리와 가스 상한은 `CLAUDE_DEV_GUIDE.md` §9 Dalgona 참조.
+
 ### 매 블록 보상 분배 (`wemix/admin.go:distributeRewards`)
 
 ```
@@ -381,7 +403,8 @@ implementation: GovImp v1            upgradeTo(GovImp v2)
 | Applepie | Fee Delegation tx 활성. 거버넌스 컨트랙트 자체는 변경 없음 |
 | Brioche | 블록 보상 계산 경로 변경 (코드 분기). EnvStorage `getBlockRewardAmount`는 그대로 사용 가능하지만 `BriocheConfig`가 덮어씀. NCPExit 컨트랙트 도입도 이 즈음 |
 | Croissant | EVM 포크 (EIP-3855 PUSH0, EIP-3860, EIP-3651). 거버넌스 컨트랙트는 바뀌지 않는다. 다만 이 포크 전에 배포할 컨트랙트를 solc 0.8.20 이상으로 컴파일하면 `evmVersion`을 paris 이하로 낮춰야 한다. 현재 거버넌스 바인딩은 solc 0.8.6이라 PUSH0이 없다 |
-| Dalgona | WBFT 전환 (go-wbft). go-wemix는 이 블록에서 멈춘다 |
+| Dalgona | 보상 파라미터를 노드 RPC가 아니라 부모 블록 상태에서 읽는다 (§4). 컨트랙트와 분배 공식은 바뀌지 않는다. 보상 계산 밖의 거버넌스 조회도 그대로다 |
+| ProvisionalWBFT | WBFT 전환 (go-wbft). go-wemix는 이 블록에서 멈춘다 |
 
 하드포크가 거버넌스 컨트랙트 자체를 교체하지는 않는다 (UUPS 업그레이드로 처리). 다만 **거버넌스가 노출하는 파라미터가 새로 추가되면**:
 
@@ -406,7 +429,10 @@ implementation: GovImp v1            upgradeTo(GovImp v2)
 | `wemix/admin.go` | wemixAdmin 본체 — 거버넌스 조회·보상 분배·멤버십 |
 | `wemix/sync.go` | 마이닝 토큰 로딩, 멤버십 동기화 |
 | `wemix/etcdutil.go` | 임베디드 etcd 운영 |
-| `wemix/miner/miner.go` | wemix 보상 분배를 표준 miner에 주입 |
+| `wemix/state_caller.go` | `blockStateCaller` — 고정된 블록 상태에 `StaticCall`을 실행하는 `bind.ContractCaller`. Dalgona부터 보상 파라미터 조회에 쓴다 |
+| `wemix/bind/structs.go` | `GetGovContractsByOwner`(읽기·쓰기), `GetGovCallersByOwner`(읽기 전용), 거버넌스 배포 헬퍼 |
+| `wemix/rewards/rewards.go` | `ethash.Finalize`가 보상 계산을 호출하는 함수 변수 (`CalculateRewardsFunc`) |
+| `wemix/miner/miner.go` | 표준 miner와 합의 코드가 wemix 정책을 호출하는 함수 변수 (서명, 토큰, 빌드 파라미터) |
 | `wemix/governance-contract/contracts/Registry.sol` | 도메인 매핑 컨트랙트 |
 | `wemix/governance-contract/contracts/GovImp.sol` | 거버넌스 구현 (UUPS) |
 | `wemix/governance-contract/contracts/storage/EnvStorageImp.sol` | 체인 파라미터 저장소 (UUPS) |

@@ -5,9 +5,9 @@
 
 Claude Code configuration package for the [go-wemix](https://github.com/wemixarchive/go-wemix) blockchain client.
 
-When installed into the go-wemix project root, Claude Code gains accurate understanding of the codebase — distinguishing Wemix-specific code from geth, governance contracts from Solidity sources, etcd-based mining-token logic, the Pangyo → Applepie → Brioche → Croissant → Dalgona hardfork chain, and the security invariants that must not be regressed.
+When installed into the go-wemix project root, Claude Code gains accurate understanding of the codebase — distinguishing Wemix-specific code from geth, governance contracts from Solidity sources, etcd-based mining-token logic, the Pangyo → Applepie → Brioche → Croissant → Dalgona → ProvisionalWBFT hardfork chain, and the security invariants that must not be regressed.
 
-> Tracking go-wemix `dev` @ `fcb360bc1` (**v0.11.0-stable**), verified 2026-12-14.
+> Tracking go-wemix `dev` @ `a3f4fc496` (**v0.11.0-stable**), verified 2026-12-29.
 
 ## Table of Contents
 
@@ -28,10 +28,10 @@ When installed into the go-wemix project root, Claude Code gains accurate unders
 - **Code Review Command** (`.claude/commands/wemix-review-code.md`) — `/wemix-review-code` slash command with project context loading
 - **PR Reviewer Agent** (`.claude/agents/pr-reviewer.md`) — Sub-agent that auto-detects project analysis tools (golangci-lint, Makefile, .claude/docs) and runs structured PR reviews
 - **Governance Workflow Skill** (`.claude/skills/wemix-governance-workflow/`) — End-to-end workflow for Solidity → solc 0.8.6 (per-contract OpenZeppelin release, bytecode checked by `TestBindingsMatchSources`) → abigen → Registry/Gov deploy
-- **Dev Guide** (`.claude/docs/CLAUDE_DEV_GUIDE.md`) — Build system, architecture, hardforks (incl. Croissant EIP-3855/3860/3651), Fee Delegation (`RecoverFeePayer` single entry point), Brioche halving, etcd cluster, `syncCheck` guard chain, mining-token / block-timestamp / EIP-7934 block-size invariants, offline `gwemix import`, and §15 StatusEx trust boundary / `wemixWorkKey` protection
+- **Dev Guide** (`.claude/docs/CLAUDE_DEV_GUIDE.md`) — Build system, architecture, hardforks (incl. Croissant EIP-3855/3860/3651, the Dalgona fixes and the ProvisionalWBFT switch), Fee Delegation (`RecoverFeePayer` single entry point), Brioche halving and config validation, etcd cluster, `syncCheck` guard chain, mining-token / block-timestamp / EIP-7934 block-size invariants, offline `gwemix import`, and §15 StatusEx trust boundary / `wemixWorkKey` protection
 - **Governance Flow** (`.claude/docs/GOVERNANCE_FLOW.md`) — Registry/Gov/Staking/EnvStorage/BallotStorage/NCPExit deploy & upgrade flow, plus §6 GovImp security invariants (removed arbitrary-execute proposals, member-index integrity, CertiK W1G-01~04)
 - **Review Guide** (`.claude/docs/REVIEW_GUIDE.md`) — Question-type exploration guide, consensus flow, Wemix-specific review dimensions, response format
-- **Build Reference** (`.claude/docs/BUILD_SOURCE_FILES.md`) — Every file in the `gwemix` build (120 packages / 631 files) and the `logrot` build, **plus the 319 test files attached to those packages** and which ones cover Wemix-specific code
+- **Build Reference** (`.claude/docs/BUILD_SOURCE_FILES.md`) — Every file in the `gwemix` build (121 packages / 633 files) and the `logrot` build, **plus the 328 test files attached to those packages** and which ones cover Wemix-specific code
 
 ## Installation
 

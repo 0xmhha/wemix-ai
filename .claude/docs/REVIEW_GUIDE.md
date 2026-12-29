@@ -11,11 +11,12 @@ geth 원본에 없는 Wemix 전용 코드.
 
 | 패키지 | 역할 | 주요 파일 |
 |--------|------|-----------|
-| `wemix/` | wemixAdmin: 거버넌스 조회, etcd 토큰, 보상 분배 | `admin.go` (42KB), `etcdutil.go` (26KB), `sync.go` (14KB), `miner_limit.go`, `spinlock.go` |
+| `wemix/` | wemixAdmin: 거버넌스 조회, etcd 토큰, 보상 분배 | `admin.go` (45KB), `etcdutil.go` (26KB), `sync.go` (14KB), `miner_limit.go`, `spinlock.go`, `state_caller.go` |
 | `wemix/api/` | WemixMinerStatus 이벤트 API | `api.go` |
 | `wemix/bind/` | abigen 산출 거버넌스 Go 바인딩 (수동 편집 금지) | `gen_*_abi.go`, `const.go`, `structs.go` |
 | `wemix/metclient/` | 트랜잭션 헬퍼 | `tx_params.go`, `util.go` |
 | `wemix/miner/` | 표준 miner ↔ wemix 정책의 함수 변수 IoC 경계 | `miner.go` |
+| `wemix/rewards/` | `ethash.Finalize` ↔ wemix 보상 계산의 함수 변수 IoC 경계 | `rewards.go` |
 | `cmd/gwemix/` | Wemix 메인 클라이언트 | `main.go`, `wemixcmd.go`, `governancedeploy.go`, ... 12개 |
 | `cmd/logrot/` | 로그 로테이션 진입점 (본체는 외부 모듈 `github.com/charlanxcc/logrot`) | `main.go` (1개) |
 | `wemix/governance-contract/` | Solidity 거버넌스 컨트랙트 (빌드 비참여, 런타임 ABI는 `wemix/bind/`에 임베드) | `Registry.sol`, `GovImp.sol`, `StakingImp.sol`, `storage/EnvStorageImp.sol`, `storage/BallotStorageImp.sol`, `NCPExitImp.sol`, `mock/GovImp*.sol`, ... |
@@ -28,9 +29,10 @@ geth 원본에 없는 Wemix 전용 코드.
 | `core/types/feedelegate_dynamic_fee_tx.go` | Fee Delegation tx (TxType `0x16`) |
 | `eth/protocols/eth/wemix_handlers.go` | Wemix 전용 eth 프로토콜 메시지 핸들러 |
 | `params/wemix_config.go` | Wemix 부트노드 + `WemixGenesisFile` 전역 |
-| `params/config.go` *(부분)* | `Pangyo/Applepie/Brioche/Croissant/Dalgona` 하드포크, `BriocheConfig` |
+| `params/config.go` *(부분)* | `Pangyo/Applepie/Brioche/Croissant/Dalgona/ProvisionalWBFT` 하드포크, `BriocheConfig` |
 | `core/vm/jump_table.go` *(부분)* | `newCroissantInstructionSet` — london 표 + PUSH0 + EIP-3860 (merge 표가 아니다) |
 | `wemix/offline_admin.go` | 노드 없이 도는 `gwemix import`용 admin. `BlockChain`에서 답하는 in-process RPC |
+| `wemix/state_caller.go` | 고정된 블록 상태에서 거버넌스를 읽는 `blockStateCaller`. Dalgona부터 보상 파라미터 조회에 쓴다 |
 | `ethdb/rocksdb/*.go` | RocksDB 백엔드 (Linux 빌드만). cgo 수명 주의, 테스트는 CI 밖 (`CLAUDE_DEV_GUIDE.md` §2) |
 
 ## 질문 유형별 탐색 가이드
@@ -86,7 +88,9 @@ miner.Start()
         ├─ 블록 시그니처
         │    wemix/admin.go: signBlock(height, hash)
         │
-        └─ 보상 분배
+        └─ 보상 분배 (ethash.Finalize → wemix/rewards: CalculateRewards)
+             wemix/admin.go: calculateRewards(chain, header, db, addBalance)
+              → 파라미터 조회: Dalgona 전은 eth_call, Dalgona부터는 부모 상태 (블록 번호로 선택)
              wemix/admin.go: distributeRewards(height, rp, blockReward, fees)
               → 4-way 분배: BlockProducer / StakingReward / Ecosystem / Maintenance
               → Brioche 이후 BriocheConfig.GetBriocheBlockReward 사용
@@ -101,6 +105,7 @@ miner.Start()
 - `miner/worker.go` — `commitWork`(토큰 획득 게이트·반환, PoA work의 `discard`), `etherbase()`, `timeIt`(타임스탬프 하한), `txFitsSize`(블록 크기 상한)
 - `core/block_validator.go` — `ValidateBody`가 8 MiB 초과 블록을 `ErrBlockOversized`로 거부
 - `wemix/miner/miner.go` — 표준 miner ↔ wemix 함수 변수 IoC (`NodeNameForPeerIDFunc` 등)
+- `consensus/ethash/consensus.go` — `verifyHeader`(SPoA 타임스탬프 하한, 등록 노드 서명, ProvisionalWBFT 이후 거부), `accumulateRewards`(보상 훅 호출)
 - `consensus/clique/clique.go` — PoA 합의 본체 (Wemix는 위에 admin 레이어)
 
 **합의 입력 신뢰 경계** — `StatusEx` 페이로드는 `miningPeers` → `findConsensusBlock` → `wemixWorkKey`로 흘러가는 **합의 입력**이다. 이 경로를 건드리는 변경은 `.claude/docs/CLAUDE_DEV_GUIDE.md` §15의 불변식 3종을 먼저 확인하고, `wemix/sync_regression_test.go`를 반드시 실행할 것:
@@ -119,11 +124,11 @@ miner.Start()
 
 1. 멈춘 워커(`!isRunning()`)는 `AcquireMiningToken`을 부르지 않는다. 잡은 토큰을 반환할 경로가 없어 Till 만료까지 체인이 멈춘다
 2. 블록 크기 상한 8 MiB(EIP-7934)는 수신(`ValidateBody`)과 생성(`txFitsSize`, 여유분 1,000,000 바이트) 양쪽에 있다. 하드포크 게이트가 없다
-3. `timeIt`의 타임스탬프 하한은 `parent.Time()`이다
+3. `timeIt`의 타임스탬프 하한은 `parent.Time()`이다. Dalgona부터는 `verifyHeader`도 부모보다 이른 블록을 거부한다. 두 규칙은 `TestTimeItNotOlderThanParentFromDalgona`가 묶어 확인한다
 4. 토큰을 잡은 뒤 블록 없이 빠져나가면 `defer`된 `AbandonMiningToken`이 토큰을 돌려준다. 회귀 테스트는 `miner/worker_wemix_mining_abandon_test.go`
 5. coinbase는 `w.etherbase()`로 잠금 아래에서 읽는다. `-race`로 `TestCommitWorkCoinbaseRace`를 돌릴 것
 6. PoA `commitWork`는 `defer work.discard()`로 프리페처를 멈춘다. work가 `w.current`에 남지 않아서 다른 곳에서 멈춰 주지 않는다 (`TestCommitWorkPrefetcherCleanup`)
-7. `commitWork`는 `IsDalgona(height)`이면 채굴하지 않는다. `commitEx`는 `env.till`이 nil(PoW uncle 경로)이면 기다리지 않는다
+7. `commitWork`는 `IsProvisionalWBFT(height)`이면 채굴하지 않는다. `commitEx`는 `env.till`이 nil(PoW uncle 경로)이면 기다리지 않는다
 
 **EVM / Croissant** — `core/vm/`, `core/state_transition.go`, `core/tx_pool.go`, `light/txpool.go`, `core/state/statedb.go`를 건드리면 Croissant 테스트(`go test -run 'Croissant|EIP3855|EIP3860|EIP3651|MaxInitCode|PrepareAccessList' ./params/ ./core/ ./core/state/ ./core/vm/...`)를 돌릴 것:
 
@@ -131,12 +136,19 @@ miner.Start()
 2. 새 EVM 동작은 `Rules.IsCroissant`(블록 번호 게이트)로 가른다. go-wemix 포크는 모두 블록 번호 기준이다. go-ethereum의 timestamp 포크(`IsShanghai` 등)는 go-wemix에 없다
 3. initcode 상한은 `core.CheckInitCodeSize` 한 곳에서 state transition, txpool, light txpool이 같이 쓴다
 
+**Dalgona / 보상 조회** — `consensus/ethash/consensus.go`, `wemix/admin.go`의 `calculateRewards*`, `wemix/state_caller.go`, `wemix/rewards/`를 건드리면 `CLAUDE_DEV_GUIDE.md` §9를 읽고 `go test -run 'Dalgona|SPoA|FakeChainReader|BlockStateCaller|CalculateRewards|ParentState' ./params/ ./consensus/ethash/ ./core/ ./miner/ ./wemix/`를 돌릴 것:
+
+1. 조회 경로는 처리 중인 블록 번호(`IsDalgona(header.Number)`)로 고른다. legacy 경로는 과거 블록을 다시 실행할 때 필요하므로 지우지 않는다
+2. 부모 헤더 없음과 상태 읽기 실패(`ErrStateRead`)는 에러로 전파한다. `ErrNotInitialized`는 수수료만 지급하는 정상 경로로 이어진다
+3. 보상 훅에는 `state.Database`를 넘긴다. 블록 자신의 `StateDB`를 넘기면 그 블록의 트랜잭션이 보상 파라미터에 영향을 준다
+4. SPoA 타임스탬프 하한은 포크 게이트 안에만 있어야 하고, 같은 시각은 허용해야 한다
+
 ### 유형 5: 거버넌스 컨트랙트 질문
 
 ```
 wemix/bind/ 구조:
   const.go                       — 도메인/컨트랙트 이름 상수
-  structs.go                     — 공통 구조체
+  structs.go                     — 공통 구조체, GetGovContractsByOwner(읽기·쓰기), GetGovCallersByOwner(읽기 전용)
   gen_registry_abi.go            — Registry 바인딩
   gen_gov_abi.go                 — Gov / GovImp 바인딩
   gen_staking_abi.go             — Staking / StakingImp 바인딩
@@ -177,7 +189,7 @@ wemix/governance-contract/contracts/ (Solidity 소스):
   - `internal/ethapi/api.go: SubmitTransaction()`의 중복 검증은 **제거됨** — 되살리지 말 것
 - EVM 실행: `core/vm/evm.go` → `core/vm/interpreter.go` → `core/vm/instructions.go`
 - 트랜잭션 처리: `core/state_processor.go` → `core/state_transition.go`
-- 트랜잭션 풀: `core/tx_pool.go` (Applepie 게이팅 위치). `demoteUnexecutables`는 수수료 대납자가 못 내는 tx를 뺄 때 함께 빠진 후속 nonce tx를 다시 큐에 넣는다. 판정은 `feePayerUnpayable`
+- 트랜잭션 풀: `core/tx_pool.go` (Applepie 게이팅 위치). `demoteUnexecutables`는 수수료 대납자가 못 내는 tx를 뺄 때 함께 빠진 후속 nonce tx를 다시 큐에 넣는다. 판정은 `feePayerUnpayable`. `validateTx`는 remote tx를 `params.MinBaseFee` 기준 effectiveGasTip으로도 거른다 (`core/tx_pool_effective_gastip_test.go`)
 - P2P 수신: `TxExs2Txs(txs)`는 피어가 보낸 `From`을 버린다. sender 캐시를 피어 값으로 채우던 `trustIt` 인자는 없어졌다
 - 테스트: `core/types/transaction_test.go` (`TestRecoverFeePayer`, `TestAsMessageFeeDelegation`, `TestSetSenderTxAccessListPreserved`), `core/tx_pool_feedelegation_test.go`, `core/types/wemix_txex_test.go`
 
@@ -195,6 +207,8 @@ wemix/governance-contract/contracts/ (Solidity 소스):
 
 - 제네시스: `core/wemix_genesis.go` → `core/genesis.go`
 - 체인 설정: `params/config.go` + `params/wemix_config.go`
+- 설정 검증: `core/genesis.go`가 `BriocheConfig.Validate`를 호출하고, `checkCompatible`이 포크 블록과 Brioche 보상 값의 변경을 잡는다 (`CLAUDE_DEV_GUIDE.md` §11)
+- genesis 키의 버전별 의미(`croissantBlock`, `dalgonaBlock`, `provisionalWbftBlock`): `CLAUDE_DEV_GUIDE.md` §9 ProvisionalWBFT 절의 표
 - 네트워크 파라미터: `params/network_params.go`
 - 거버넌스 배포: `cmd/gwemix/governancedeploy.go`
 - 부트노드: `params/wemix_config.go`
@@ -215,11 +229,13 @@ wemix/governance-contract/contracts/ (Solidity 소스):
 ### 유형 10: 보상 분배 / 가스 정책 질문
 
 - 보상 분배: `wemix/admin.go: distributeRewards`, `rewardParameters` 구조체
+- 보상 파라미터 조회: `wemix/admin.go: calculateRewards` → `calculateRewardsLegacy`(Dalgona 전) / `calculateRewardsFromParent`(Dalgona부터). 두 경로가 `readRewardParams`를 같이 쓴다
 - Brioche 곡선: `params/config.go: BriocheConfig.GetBriocheBlockReward`
 - EnvStorage getter:
   - `GetBlockRewardAmount`, `GetBlockRewardDistributionMethod`
   - `GetBlockCreationTime`, `GetBlocksPer`, `GetMaxIdleBlockInterval`
   - `GetMaxPriorityFeePerGas`, `GetMaxBaseFee`, `GetGasLimitAndBaseFee`
+- `eth_feeHistory`: `eth/gasprice/feehistory.go`. 과거 블록의 다음 base fee는 다음 블록 헤더에서 읽고, 백분위는 100개까지 받는다. PoA의 `misc.CalcBaseFee`는 거버넌스를 조회하므로 블록마다 부르지 않는다
 - RPC 가스 상한: `eth/ethconfig/config.go: defaultRPCGasCap`. 거버넌스 `blockGasLimit`을 올리는 변경이면 이 값도 같이 올렸는지 확인한다 (`CLAUDE_DEV_GUIDE.md` §18)
 
 ### 유형 11: 패키지 구조 / 아키텍처 질문
@@ -242,10 +258,10 @@ wemix/governance-contract/contracts/ (Solidity 소스):
 | 합의 안전성 | 마이닝 토큰 누락·이중 발급, etcd 락 race, `wemixWorkKey` 무검증 기록 | critical |
 | 합의 입력 신뢰 | `StatusEx` 페이로드 값 신뢰(NodeName 사칭), RLP nil 필드 미가드 | critical |
 | 거버넌스 일관성 | Registry 우회 직접 주소 사용, UUPS 깨짐, 임의 calldata 실행 경로 부활 | critical |
-| 하드포크 게이팅 | `IsApplepie/IsBrioche/IsPangyo/IsCroissant/IsDalgona` 누락 분기, Croissant 명령어 표를 merge 표 위에 만드는 변경 | critical |
-| 보상 분배 정확성 | %·반올림 오류, fees 이중 계산, halving 횟수 off-by-one | critical |
+| 하드포크 게이팅 | `IsApplepie/IsBrioche/IsPangyo/IsCroissant/IsDalgona/IsProvisionalWBFT` 누락 분기나 혼동(WBFT 전환은 `IsProvisionalWBFT`), Croissant 명령어 표를 merge 표 위에 만드는 변경 | critical |
+| 보상 분배 정확성 | %·반올림 오류, fees 이중 계산, halving 횟수 off-by-one, 상태 읽기 실패를 `ErrNotInitialized`로 삼키는 변경 | critical |
 | 보안 | Fee Delegation 서명 검증(`RecoverFeePayer` 우회), 입력 검증, RPC 권한 | critical |
-| 성능 | EnvStorage 호출 캐싱 누락, 매 블록 N+1 | warning |
+| 성능 | EnvStorage 호출 캐싱 누락, 매 블록 N+1, 블록 범위 RPC에서 블록마다 거버넌스 조회 | warning |
 | 동시성 | wemixAdmin 필드 race, spinlock 누락 | critical |
 | 고루틴·cgo 수명 | 멈추지 않는 프리페처 고루틴, `KeepAlive` 없는 C 호출, 무효 상태의 C 이터레이터 | critical |
 | 스타일 | 네이밍, 가독성, geth 코드 컨벤션 일관성 | suggestion |
@@ -257,7 +273,7 @@ wemix/governance-contract/contracts/ (Solidity 소스):
 ## 분석 결과
 
 ### 대상
-- 파일: `wemix/admin.go:765`
+- 파일: `wemix/admin.go:796`
 - 함수: `distributeRewards(height *big.Int, rp *rewardParameters, blockReward *big.Int, fees *big.Int)`
 
 ### 동작
