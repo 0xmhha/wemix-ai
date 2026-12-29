@@ -20,8 +20,9 @@ description: "go-wemix 코드 분석 및 질의응답. 코드 구조, 동작 흐
   - `core/wemix_genesis.go` (제네시스)
   - `core/types/feedelegate_dynamic_fee_tx.go` (Fee Delegation tx)
   - `eth/protocols/eth/wemix_handlers.go` (Wemix 메시지 핸들러)
-  - `params/wemix_config.go`, `params/config.go` *(부분: Pangyo/Applepie/Brioche/Croissant/Dalgona)*
+  - `params/wemix_config.go`, `params/config.go` *(부분: Pangyo/Applepie/Brioche/Croissant/Dalgona/ProvisionalWBFT)*
   - `wemix/offline_admin.go` (노드 없이 도는 `gwemix import`용 admin)
+  - `wemix/state_caller.go`, `wemix/rewards/rewards.go` (Dalgona부터 부모 상태에서 보상 파라미터 조회)
 
 ## 상세 참조 (필요 시에만 Read로 로드)
 - 빌드 파일 목록: `.claude/docs/BUILD_SOURCE_FILES.md`

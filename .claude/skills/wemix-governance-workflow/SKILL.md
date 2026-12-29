@@ -139,7 +139,7 @@ go test -count=1 -run TestBindingsMatchSources ./wemix/governance-contract/test/
 
 ### Layer 4 — Go 호출 코드 추가
 
-위치: `wemix/admin.go` (약 43KB 단일 파일 — 신중하게 수정)
+위치: `wemix/admin.go` (약 46KB 단일 파일 — 신중하게 수정)
 
 ```go
 // 새 거버넌스 메서드 호출 예시
@@ -155,6 +155,7 @@ func (ma *wemixAdmin) callNewMethod(opts *bind.CallOpts) (*big.Int, error) {
 - 컨트랙트 주소는 항상 `Registry.GetContractAddress(opts, keccak256(domainName))` 경유
 - 컨트랙트 주소를 하드코딩하지 않는다 (UUPS 업그레이드 시 구현 주소가 바뀌어도 프록시는 불변이라 Registry 매핑이 SSoT)
 - `nil` 체크: `ma.contracts` 또는 `ma.contracts.<Field>`가 `nil`일 수 있음 (노드 초기화 순서)
+- 보상 계산에 쓰는 값은 `ma.contracts`로 읽지 않고 `readRewardParams`에 추가한다. Dalgona 전(`eth_call`)과 Dalgona부터(부모 상태)의 두 조회 경로가 이 함수를 같이 쓴다 (`.claude/docs/GOVERNANCE_FLOW.md` §4)
 
 ### Layer 5 — 제네시스 / 배포 동기화
 
@@ -185,7 +186,7 @@ func (ma *wemixAdmin) callNewMethod(opts *bind.CallOpts) (*big.Int, error) {
 
 거버넌스 변경이 특정 블록 이후에만 활성되어야 하면:
 
-1. `params/config.go`에 새 하드포크 블록 추가 (예: `MyNewForkBlock`. 기존 포크는 `BriocheBlock`, `CroissantBlock`, `DalgonaBlock`)
+1. `params/config.go`에 새 하드포크 블록 추가 (예: `MyNewForkBlock`. 기존 포크는 `BriocheBlock`, `CroissantBlock`, `DalgonaBlock`, `ProvisionalWBFTBlock`)
 2. `IsMyNewFork(num)` 메서드 + `Rules.IsMyNewFork` 필드
 3. `CheckConfigForkOrder`, `CheckCompatible`에 등록. `CheckConfigForkOrder`는 순서를 실제로 검사하지 않으니 블록 순서는 직접 확인
 4. Go 호출 분기:

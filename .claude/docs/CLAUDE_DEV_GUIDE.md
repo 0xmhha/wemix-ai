@@ -184,10 +184,12 @@ wemix/               ← Wemix 어드민·합의 코디네이션
   miner_limit.go     ← 마이너 상태 수집 (electNextMiner)
   sync.go            ← 멤버십 동기화 (loadMiningToken, findConsensusBlock, syncCheck)
   spinlock.go        ← etcd 락 보호용 스핀락
+  state_caller.go    ← blockStateCaller: 고정된 블록 상태에서 거버넌스 조회 (Dalgona 보상 계산)
   api/               ← WemixMinerStatus 이벤트 API
   bind/              ← abigen 산출 Go 바인딩 (gen_*_abi.go)
   metclient/         ← 트랜잭션 헬퍼 (tx_params.go, util.go)
-  miner/             ← wemix 보상 주입 (miner.go)
+  miner/             ← 서명·토큰·빌드 파라미터 함수 변수 (miner.go)
+  rewards/           ← 보상 계산 함수 변수 (rewards.go)
   governance-contract/ ← Solidity 소스 + 컴파일 도구 (빌드 비참여)
   scripts/           ← 런타임 자산 (gwemix.sh, config.json.example, genesis-template.json)
 ```
@@ -197,6 +199,7 @@ wemix/               ← Wemix 어드민·합의 코디네이션
 - `internal/` 패키지는 이 모듈 내에서만 import 가능
 - `wemix/admin.go`는 `wemix/bind`의 거버넌스 Go 바인딩을 의존성으로 사용
 - `miner` ↔ `wemix/miner` 사이는 함수 변수(`wemixminer.SignBlockFunc`, `wemixminer.GetBlockBuildParametersFunc`)로 IoC — 직접 import 방지
+- `core/types`가 `wemix/miner`를 import한다. 그래서 `types.Header`나 `state.Database`를 받는 훅을 `wemix/miner`에 두면 import 사이클이 난다. 보상 훅이 `wemix/rewards`로 나뉜 이유다 (#210). 헤더·상태 타입을 받는 새 훅도 `wemix/miner`에 넣지 말 것
 
 ---
 
@@ -225,7 +228,7 @@ type Engine interface {
 
 ### Wemix 마이너 IoC
 
-파일: `wemix/admin.go:1528 init()` (패키지 초기화 시점에 함수 변수 주입)
+파일: `wemix/admin.go:1594 init()` (패키지 초기화 시점에 함수 변수 주입)
 
 ```go
 wemixminer.SignBlockFunc            = signBlock
@@ -233,10 +236,12 @@ wemixminer.GetBlockBuildParametersFunc = getBlockBuildParameters
 wemixminer.AcquireMiningTokenFunc  = acquireMiningToken
 wemixminer.ReleaseMiningTokenFunc  = releaseMiningToken
 wemixminer.AbandonMiningTokenFunc  = abandonMiningToken  // 블록 없이 토큰 반환
-// + DistributeRewards, AmPartner, HasMiningToken, NodeNameForPeerID 등 모듈 변수
+// + AmPartnerFunc, VerifyBlockSigFunc, HasMiningTokenFunc, NodeNameForPeerIDFunc 등
+
+wemixrewards.CalculateRewardsFunc  = calculateRewards    // wemix/rewards (consensus/ethash가 호출)
 ```
 
-이 변수들은 `wemix/miner/miner.go`에서 export되며, 표준 `miner` 패키지가 이를 통해 Wemix 정책에 접근한다.
+`wemixminer` 변수들은 `wemix/miner/miner.go`에서 export되며, 표준 `miner` 패키지가 이를 통해 Wemix 정책에 접근한다.
 
 ### Wemix Admin API (RPC)
 
@@ -270,6 +275,7 @@ Wemix 고유 코드 (수정 시 필수 실행):
 | `wemix/admin_test.go` | `getMiners`가 검증자당 응답 하나만 세는지 (`TestGetMiners_DuplicateResponses`, §15), 초기화 전 호출 (`TestInfo_BeforeContractsLoaded`, `TestAddPeer_BeforeNodeInfoLoaded`, §12) |
 | `wemix/getminers_rtt_race_test.go` | `rttFromFeed`가 복사본에 `RttMs`를 쓰는지 (`TestRttFromFeedReturnsCopy`, `-race`로 `TestGetMinersRttDoesNotRaceFeed`, §15) |
 | `wemix/offline_admin_test.go` | 오프라인 admin과 admin 없는 보상·서명 검증 (`TestStartOfflineAdmin`, `TestOfflineChainAPI`, `TestVerifyBlockSigWithoutAdmin`, `TestCalculateRewardsWithoutAdmin`, §17) |
+| `wemix/state_caller_test.go` | Dalgona의 부모 상태 보상 조회 — `eth_call` 결과와 일치, 포크 게이트, 상태 읽기 실패 전파, 가스 상한 (10개, §9). `httptest` 서버를 띄우므로 로컬 포트를 열 수 없는 샌드박스에서는 실패한다 |
 | `wemix/sync_regression_test.go` | StatusEx 위조 / `wemixWorkKey` 오염 공격 체인의 pre-fix 재현 ↔ post-fix 방어 쌍 (§15) |
 | `wemix/api/api_test.go` | `WemixMinerStatus.Clone()` nil-safe 복사 |
 | `core/types/transaction_test.go` | Fee Delegation — `TestRecoverFeePayer`, `TestAsMessageFeeDelegation`, `TestSetSenderTxAccessListPreserved` |
@@ -277,13 +283,18 @@ Wemix 고유 코드 (수정 시 필수 실행):
 | `core/types/wemix_txex_test.go`, `eth/protocols/eth/wemix_txex_sender_test.go` | `TransactionsEx` sender를 서명에서 복구 — `TestTxExs2TxsDropsAdvertisedSender`, `TestTransactionsExIgnoresAdvertisedSender` (§15) |
 | `eth/protocols/eth/handler_test.go` | 15 MiB 메시지 상한에서 큰 receipts 응답 수용 — `TestLargeReceiptsResponse{66,68}` (§12) |
 | `core/block_validator_test.go` | EIP-7934 블록 크기 상한 수신 경로 — `TestValidateBodyBlockOversized` (§12) |
-| `miner/worker_test.go` | 블록 크기 상한 생성 경로 `TestCommitTransactions[Simple]BlockSizeLimit`, 타임스탬프 하한 `TestTimeItTimestampLowerBound`, 멈춘 워커의 토큰 획득 생략 `TestSkipMiningTokenAcquisitionWhenWorkerStopped`, coinbase 레이스 `TestCommitWorkCoinbaseRace`, 프리페처 누수 `TestCommitWorkPrefetcherCleanup` (§12) |
+| `miner/worker_test.go` | 블록 크기 상한 생성 경로 `TestCommitTransactions[Simple]BlockSizeLimit`, 타임스탬프 하한 `TestTimeItTimestampLowerBound`, `TestTimeItNotOlderThanParentFromDalgona`, 멈춘 워커의 토큰 획득 생략 `TestSkipMiningTokenAcquisitionWhenWorkerStopped`, coinbase 레이스 `TestCommitWorkCoinbaseRace`, 프리페처 누수 `TestCommitWorkPrefetcherCleanup` (§12) |
 | `miner/worker_wemix_mining_abandon_test.go` | 블록 없이 끝난 `commitWork`의 토큰 반환 — `TestCommitWorkGivesBackMiningTokenWithoutBlock` (§12) |
 | `eth/ethconfig/config_rpcgascap_test.go` | `RPCGasCap` 기본값 하한 `TestDefaultRPCGasCap` (§18) |
 | `eth/fetcher/tx_fetcher_cap_test.go` | 피어별 공지 상한 자르기 `TestTransactionFetcherAnnounceCapTruncation` (§18) |
 | `eth/protocols/eth/handler_zero_amount_test.go`, `core/rawdb/accessors_chain_test.go`, `p2p/peer_ping_bound_test.go` | 헤더 0개 요청, freezer 읽기 버퍼 상한, ping 고루틴 상한 (§15) |
 | `cmd/gwemix/*_test.go` | CLI / 제네시스 / `governancedeploy` / `import` PoA 제한 검증 (9개) |
-| `params/config_test.go` | 하드포크 순서·호환성 |
+| `params/config_test.go` | 하드포크 순서·호환성, `BriocheConfig.Validate` (§11) |
+| `params/wemix_dalgona_test.go` | Dalgona 게이팅·호환성, ProvisionalWBFT와의 독립성, 두 네트워크의 미설정 확인 (§9) |
+| `params/wemix_brioche_test.go`, `core/genesis_brioche_compat_test.go`, `core/genesis_test.go` | Brioche 설정 검증과 보상 값 변경 감지 (§11) |
+| `consensus/ethash/consensus_spoa_test.go`, `core/spoa_timestamp_test.go` | SPoA 타임스탬프 하한 — `verifyHeader` 단위와 `InsertChain` 경로 (§9) |
+| `core/tx_pool_effective_gastip_test.go`, `consensus/misc/eip1559_wemix_test.go` | remote tx 진입 검사와 base fee 하한 (§18) |
+| `eth/gasprice/feehistory_governance_test.go`, `eth/gasprice/feehistory_test.go` | `eth_feeHistory`의 거버넌스 조회 횟수, reorg 처리, 백분위 상한 (§18) |
 | `*/wemix_croissant_test.go` (`params`, `core`, `core/vm`, `core/state`), `core/vm/opcodes_test.go` | Croissant EIP 3건의 포크 전후 동작, `IsPush` (§9) |
 
 빌드 의존성 밖 (별도 실행):
@@ -299,7 +310,7 @@ Wemix 고유 코드 (수정 시 필수 실행):
 
 geth 원본 테스트 중 자주 걸리는 것: `core/blockchain_test.go`, `core/state_processor_test.go`, `core/tx_pool_test.go`, `eth/protocols/eth/handler_test.go`.
 
-전체 목록: `.claude/docs/BUILD_SOURCE_FILES.md` §3 (86개 패키지 / 319개 테스트 파일).
+전체 목록: `.claude/docs/BUILD_SOURCE_FILES.md` §3 (86개 패키지 / 328개 테스트 파일).
 
 ### CI 분기
 
@@ -400,10 +411,13 @@ type ChainConfig struct {
     ApplepieBlock   *big.Int
     BriocheBlock    *big.Int
     CroissantBlock  *big.Int  // EIP-3651/3855/3860
-    DalgonaBlock    *big.Int  // WBFT 전환. go-wemix는 여기서 멈춘다
+    DalgonaBlock    *big.Int  // SPoA 타임스탬프 하한, 부모 상태에서 보상 조회
+    ProvisionalWBFTBlock *big.Int  // WBFT 전환. go-wemix는 여기서 멈춘다 (이름과 일정은 임시)
     MyNewForkBlock  *big.Int `json:"myNewForkBlock,omitempty"`  // 추가
 }
 ```
+
+`AllEthashProtocolChanges`, `AllCliqueProtocolChanges`, `TestChainConfig`는 필드 이름 없이 값을 나열한다. 필드를 추가하면 이 세 곳에도 같은 위치에 값(`nil`)을 넣어야 컴파일된다.
 
 ### Step 2: 활성화 체크 메서드 추가
 
@@ -419,6 +433,7 @@ func (c *ChainConfig) IsMyNewFork(num *big.Int) bool {
 type Rules struct {
     // ... 기존
     IsPangyo, IsApplepie, IsBrioche, IsCroissant, IsDalgona bool
+    IsProvisionalWBFT                                       bool
     IsMyNewFork                                             bool
 }
 
@@ -462,8 +477,8 @@ if config.IsMyNewFork(blockNum) {
 
 ### 하드포크 검증 규칙
 
-- `CheckConfigForkOrder`는 첫 줄에서 `nil`을 돌려준다 (`// In wemix, this is not enforced.`). 목록에 포크를 등록해도 **순서는 검사되지 않는다.** 순서는 사람이 확인해야 한다. Croissant와 Dalgona 사이 순서 검사도 넣었다가 뺐다. go-wemix는 Dalgona에서 멈추므로 그 뒤의 Croissant 블록은 go-wemix에서 실행될 일이 없다
-- `CheckCompatible`은 실제로 동작한다. 노드가 이미 지난 포크 블록을 옮기면 비호환 설정으로 거부한다
+- `CheckConfigForkOrder`는 첫 줄에서 `nil`을 돌려준다 (`// In wemix, this is not enforced.`). 목록에 포크를 등록해도 **순서는 검사되지 않는다.** 순서는 사람이 확인해야 한다. Croissant와 WBFT 전환 포크 사이 순서 검사도 넣었다가 뺐다. go-wemix는 ProvisionalWBFT에서 멈추므로 그 블록 뒤에 둔 포크는 go-wemix에서 실행될 일이 없다
+- `CheckCompatible`은 실제로 동작한다. 노드가 이미 지난 포크 블록을 옮기면 비호환 설정으로 거부한다. Brioche는 블록 번호뿐 아니라 보상 값이 바뀌어도 거부한다 (§11)
 - Mainnet과 Testnet의 활성 블록은 독립적이며, Mainnet 활성 시점이 Testnet보다 늦을 수도 있음
 - 거버넌스 컨트랙트가 변경되는 포크라면 §8의 재컴파일 + 제네시스 갱신을 동반
 
@@ -474,7 +489,6 @@ Croissant는 Ethereum Shanghai 가운데 EVM 실행을 바꾸는 EIP 3건만 가
 | 항목 | Mainnet | Testnet |
 |------|--------:|--------:|
 | `CroissantBlock` | 134,004,000 (예상 2027-01-18 11:00:42 KST) | 138,903,600 (예상 2026-12-11 11:00:13 KST) |
-| `DalgonaBlock` | nil | nil |
 
 예정 시각은 블록 주기 1초를 가정한 값이다. go-wbft도 같은 Croissant 블록을 쓴다. go-wemix가 만든 블록을 다시 실행하기 때문이다.
 
@@ -498,7 +512,7 @@ EIP-4895(출금)는 비컨 체인이 없어서 가져오지 않았다. EIP-6049�
 - 동적 gas 계산이 실패하면 원인을 `ErrOutOfGas`로 감싸 돌려준다 (go-ethereum#29354). `eth_estimateGas`와 simulated backend는 `errors.Is(err, ErrOutOfGas)`로 판정한다
 - `commitEx`는 `env.till`이 nil이면 블록 시각까지 기다리지 않는다. PoW 워커가 uncle 경로로 들어오면 `till`이 nil이라 역참조에서 panic했다
 
-**genesis 키 이름이 바뀌었다.** v0.10.15까지 `croissantBlock`은 WBFT 전환(지금의 Dalgona)이었다. 지금은 `croissantBlock`이 EVM 포크를, `dalgonaBlock`이 WBFT 전환을 켠다. genesis의 모르는 키는 무시되므로 옛 의미로 쓴 사설망 genesis도 로드된다. 다만 그 `croissantBlock`은 이제 go-wemix를 멈추지 않고 EIP만 켠다. 이런 파일은 키를 `dalgonaBlock`으로 바꿔야 한다. 저장소의 `wemix/scripts/genesis-template.json`은 `croissantBlock: 0`, `dalgonaBlock: 100`이다.
+**genesis 키의 의미가 바뀌었다.** v0.10.15까지 `croissantBlock`은 WBFT 전환이었다. 버전별 의미는 아래 ProvisionalWBFT 절의 표에 있다.
 
 **컨트랙트 개발자 주의**: 포크 전에는 `evmVersion`을 paris 이하로 컴파일한다. solc 0.8.20 이상의 기본값(shanghai 이상)은 PUSH0을 내보내 `invalid opcode`로 실패한다. 포크 뒤에는 shanghai까지 된다. cancun 이상의 `TLOAD`/`TSTORE`/`MCOPY`는 없다.
 
@@ -508,6 +522,66 @@ EIP-4895(출금)는 비컨 체인이 없어서 가져오지 않았다. EIP-6049�
 go test -run 'Croissant|EIP3855|EIP3860|EIP3651|MaxInitCode|PrepareAccessList' \
   ./params/ ./core/ ./core/state/ ./core/vm/...
 ```
+
+### Dalgona — 독립적인 수정 묶음 (#231, #232, #210)
+
+Dalgona는 서로 관련 없는 수정을 같은 블록에서 켜는 포크다. go-wemix 원문 설명은 `docs/DALGONA.md`에 있다. `DalgonaBlock`은 Mainnet과 Testnet 모두 nil이라 운영 네트워크의 동작은 아직 바뀌지 않는다. 블록 유효성 규칙이 바뀌는 포크이므로, 활성 블록 전에 모든 노드가 이 코드를 포함한 바이너리로 올라가 있어야 한다.
+
+> **SPoA**는 go-wemix 코드와 문서가 PoA 모드(`!wemixminer.IsPoW()`)의 합의를 부르는 이름이다.
+
+**1. 타임스탬프 하한** (#232, `consensus/ethash/consensus.go: verifyHeader`)
+
+| 조건 | 포크 전 | Dalgona부터 |
+|------|---------|-------------|
+| 부모보다 늦거나 같은 시각 | 허용 | 허용 |
+| 부모보다 이른 시각 | 허용 | `errOlderBlockTime`으로 거부 |
+| 노드 시계보다 15초 넘게 앞선 시각 | `ErrFutureBlock` | `ErrFutureBlock` |
+
+- 예전 검사는 `IsPoW()`일 때만 걸려서 SPoA는 부모보다 이른 블록도 받았다. `block.timestamp`가 뒤로 가지 않는다고 가정한 컨트랙트가 잘못 동작할 수 있다.
+- 같은 시각은 계속 허용한다. 일정이 밀린 생산자는 같은 초에 블록 여러 개를 만들어 따라잡는다. PoW처럼 `<=`로 바꾸지 말 것.
+- **포크 게이트를 빼지 말 것.** 기존 체인에 부모보다 이른 SPoA 블록이 6,448개 있다. 항상 검사하면 새 노드가 동기화하지 못한다.
+- 생산 쪽은 `timeIt`이 이미 부모 시각을 하한으로 쓰므로 바뀌지 않았다 (§12).
+- 회귀 테스트: `TestVerifyHeaderSPoATimestampLowerBound`, `TestVerifyHeadersSPoATimestampAcrossDalgona`, `TestInsertChainSPoATimestampFromDalgona`, `TestTimeItNotOlderThanParentFromDalgona`
+
+**2. 보상 파라미터를 부모 상태에서 조회** (#210, `wemix/admin.go: calculateRewards`)
+
+| 항목 | 포크 전 (`calculateRewardsLegacy`) | Dalgona부터 (`calculateRewardsFromParent`) |
+|------|-------------------------------------|---------------------------------------------|
+| 조회 방법 | 노드 자신의 RPC로 `eth_call` | `blockStateCaller`(`wemix/state_caller.go`)가 EVM `StaticCall` 실행 |
+| 조회 블록 | canonical 체인의 `번호 - 1` | 실제 부모 (`header.ParentHash`) |
+| 프록시 주소 조회 | latest 블록 | 부모 블록 |
+| 가스 상한 | `RPCGasCap` | 부모 헤더의 `GasLimit` |
+| 실패 처리 | 모든 에러가 `ErrNotInitialized` | 거버넌스 미초기화·revert·가스 부족만 `ErrNotInitialized`. 부모 헤더 없음, 상태 읽기 실패는 에러 그대로 |
+
+블록을 처리하는 도중에 자기 RPC를 다시 호출하던 구조를 없앤 수정이다. 헤더 조회나 타임아웃 때문에 보상 계산이 실패하지 않고, 사이드 체인 블록도 자기 부모를 기준으로 계산한다. 읽는 항목과 분배 공식은 같다.
+
+- **경로는 처리 중인 블록 번호로 고른다.** 노드의 head가 아니다. 포크 뒤에 새 노드가 옛 블록을 동기화할 때도 legacy 경로를 타야 하므로, 포크가 지나도 legacy 경로를 지우지 말 것.
+- **상태 읽기 실패를 `ErrNotInitialized`로 바꾸지 말 것.** `accumulateRewards`는 `ErrNotInitialized`를 받으면 수수료만 coinbase에 준다. DB 읽기 실패가 여기로 새면 노드가 다른 상태 루트를 계산한다. `GetRegistryByOwner`처럼 안쪽에서 에러를 삼키는 조회가 있어서, `calculateRewardsFromParent`는 끝난 뒤 `caller.state.Error()`를 한 번 더 본다.
+- **블록 자신의 `StateDB`를 넘기지 말 것.** 훅은 `state.Database`만 받아 부모 루트로 상태를 새로 연다. 그래서 그 블록에 든 트랜잭션이 자기 보상 파라미터를 바꾸지 못한다.
+- **`ChainHeaderReader.GetHeader`가 부모를 돌려줘야 한다.** nil을 돌려주는 구현이면 Dalgona 블록에서 `ErrUnknownAncestor`가 난다. `core/chain_makers.go: fakeChainReader`가 이때 부모와 생성 중인 블록을 돌려주도록 채워졌다 (`TestFakeChainReader`).
+- 보상 계산 밖의 거버넌스 조회(`getBlockBuildParameters`, `verifyBlockSig` 등)는 지금도 RPC를 쓴다.
+- 회귀 테스트: `wemix/state_caller_test.go` (`TestCalculateRewardsDalgonaGate`, `TestCalculateRewardsMatchesEthCall`, `TestCalculateRewardsStateReadErrorAndEarlyAbort`, `TestInsertChainParentStateReadError` 등 10개)
+
+```sh
+go test -run 'Dalgona|SPoA|FakeChainReader|BlockStateCaller|CalculateRewards|ParentState' \
+  ./params/ ./consensus/ethash/ ./core/ ./miner/ ./wemix/
+```
+
+### ProvisionalWBFT — WBFT 합의 전환 (#231)
+
+WBFT 전환은 `ProvisionalWBFTBlock`(`provisionalWbftBlock`)이 켠다. 일정과 최종 포크 이름이 정해지지 않아 임시 이름을 쓴다. 두 네트워크 모두 nil이다. go-wemix는 이 블록부터 `commitWork`에서 채굴하지 않고 `verifyHeader`에서 헤더를 거부한다. 그 뒤는 go-wbft가 맡는다. Dalgona와는 독립이다 (`TestDalgonaIndependentOfProvisionalWBFT`).
+
+**같은 genesis 키가 버전마다 다른 일을 한다.**
+
+| 버전 | `croissantBlock` | `dalgonaBlock` | `provisionalWbftBlock` |
+|------|------------------|----------------|------------------------|
+| v0.10.15까지 | WBFT 전환 | 모르는 키 (무시) | 모르는 키 (무시) |
+| v0.11.0 릴리스 (`w0.11.0` 태그) | EIP 3건 | WBFT 전환 | 모르는 키 (무시) |
+| 현재 `dev` | EIP 3건 | 타임스탬프 하한, 보상 조회 | WBFT 전환 |
+
+- genesis `config`의 모르는 키는 무시되고 에러도 나지 않는다. 옛 키로 쓴 사설망 genesis는 go-wemix를 멈추지 않고 지금 그 이름의 포크를 켠다. WBFT 전환이 목적이면 키를 `provisionalWbftBlock`으로 바꾼다.
+- `dev`의 `params/version.go`도 아직 `0.11.0-stable`이다. 버전 문자열만으로는 두 번째 줄과 세 번째 줄을 구분하지 못하므로 커밋을 확인한다.
+- `wemix/scripts/genesis-template.json`은 `croissantBlock: 0`, `dalgonaBlock: 0`, `provisionalWbftBlock: 100`이다. 템플릿으로 만든 사설망을 99번 블록 뒤로도 돌리려면 마지막 키를 바꾸거나 지운다.
 
 ---
 
@@ -648,7 +722,7 @@ type BriocheConfig struct {
 5. reward  = blockReward * HalvingRate^times / 100^times
 ```
 
-> **`times`는 0이 아니라 1부터 시작한다.** `FirstHalvingBlock` 블록 자체가 이미 1차 반감이 적용된 시점이다 (`params/config.go:467`의 `common.Big1 + elapsed/HalvingPeriod`). 보상 곡선을 손으로 검산할 때 흔히 틀리는 지점.
+> **`times`는 0이 아니라 1부터 시작한다.** `FirstHalvingBlock` 블록 자체가 이미 1차 반감이 적용된 시점이다 (`params/config.go:472`의 `common.Big1 + elapsed/HalvingPeriod`). 보상 곡선을 손으로 검산할 때 흔히 틀리는 지점.
 
 ### Mainnet vs Testnet 활성 블록
 
@@ -662,11 +736,20 @@ type BriocheConfig struct {
 | `HalvingRate` | 50 | 50 |
 | `FinishRewardBlock` | 2,467,714,000 (≈2101-01-01 KST) | 2,473,258,000 (≈2100-12-01 KST) |
 
+### 설정 검증과 호환성 검사 (#235, #236)
+
+- **`BriocheConfig.Validate`**: `HalvingPeriod`가 0 이하이거나 `BlockReward`가 음수면 에러다. 주기가 0이면 첫 반감 블록에서 0 나눗셈 panic이 나고, 음수면 보상이 조용히 틀린다. 반감이 꺼져 있어도 값이 있으면 검사한다. nil과 `BlockReward` 0은 유효하다.
+- **검사 위치**: `core/genesis.go`의 `SetupGenesisBlockWithOverride`와 `Genesis.Commit`. 전자는 `newcfg`를 저장된 설정으로 바꿔 쓰는 경로가 있어서 그 뒤에 한 번 더 검사한다. 이 두 번째 호출을 중복으로 보고 지우지 말 것.
+- **`checkCompatible`의 보상 값 비교**: 예전에는 `BriocheBlock` 번호만 비교해서 보상·반감 값이 바뀌어도 몰랐다. 지금은 head가 Brioche 블록에 도달한 뒤 값이 다르면 `"Brioche config"` 비호환으로 보고, 노드가 Brioche 블록 직전까지 되감는다. nil 설정은 빈 설정과 같게 본다 (`briocheConfigEqual`).
+- **한계**: `briocheBlock`이 0인 사설망은 되감을 지점도 0이라 에러 없이 새 값이 저장된다. 이런 네트워크에서는 운영 중에 보상 값을 바꾸면 노드가 알려 주지 않는다.
+- **`BriocheConfig`에 필드를 추가하면** `briocheConfigEqual`에도 넣고, 허용 범위가 있으면 `Validate`에도 넣는다.
+- 회귀 테스트: `TestBriocheConfigValidate`, `TestGenesisCommitBriocheValidation`, `TestSetupGenesisBriocheValidation`, `TestBriocheConfigValueChange`, `TestSetupGenesisBrioche`, `TestSetupGenesisBriocheCustomNetwork`
+
 ### 수정 시 주의사항
 
 - **Brioche 활성 전**: `EnvStorageImp.getBlockRewardAmount()` 사용
 - **Brioche 활성 후**: `BriocheConfig.GetBriocheBlockReward(defaultReward, num)` 사용
-- 호출 분기는 `wemix/admin.go` 안의 `distributeRewards` 호출 경로에 위치 (search: `not brioche chain`)
+- 호출 분기는 `wemix/admin.go: calculateRewardsWithParams`에 있다 (search: `not brioche chain`). Dalgona 전후 두 조회 경로가 이 함수를 같이 쓴다 (§9)
 - 보상 분배 비율 (`getBlockRewardDistributionMethod`)은 EnvStorage가 관리하므로 코드 변경 없이 거버넌스 투표로 조정 가능
 
 ---
@@ -775,6 +858,8 @@ if timestamp < parent.Time() {
 
 v0.10.14까지는 `parent.Number()`와 비교하는 버그가 있었다 (#189). 블록 번호는 초 단위 시각보다 훨씬 작아서 하한이 사실상 걸리지 않았다. 시계가 뒤로 간 노드는 부모보다 이른 타임스탬프를 고를 수 있었다. 회귀 테스트: `TestTimeItTimestampLowerBound`
 
+Dalgona부터는 검증 쪽에도 같은 하한이 있다 (§9). 이 하한을 빼면 직접 만든 블록을 `verifyHeader`가 거부한다. 두 규칙이 맞는지는 `TestTimeItNotOlderThanParentFromDalgona`가 확인한다.
+
 블록이 모자라 서둘러야 할 때(`offset == -1`)는 같은 초에 블록이 몰리지 않도록 빌드 마감을 다음 초 경계로 미룬다.
 
 ### 블록 크기 상한 — EIP-7934 (v0.10.15, #196)
@@ -802,7 +887,7 @@ RLP 인코딩한 블록 크기는 `params.MaxBlockSize` = 8,388,608 바이트(8 
 - **코인베이스 캐시** (#204): `wemix/miner_limit.go: getCoinbaseEnodeCache`는 `GetNodeLength`가 0 이하이거나 int64 범위를 넘으면 캐시하지 않고 `ErrNotInitialized`를 돌려준다. 빈 목록이 캐시되면 `nextMinerCandidates`에서 0 나눗셈 panic이 난다. 이때 `isEligibleMiner`는 `ErrNotInitialized`를 돌려주고 토큰을 잡지 않는다
 - **`verifyBlockSig`의 에러 순서** (#205): `GetMemberLength` 에러를 먼저 처리한 뒤 `count.Sign()`을 본다. 에러일 때 `count`는 nil이다. 멤버가 0명이면 예전처럼 검증을 통과시킨다
 - **admin 초기화 전 호출** (#209, #222): `calculateRewards`는 admin이 nil이면 `ErrNotInitialized`를, `verifyBlockSig`는 `false`를 돌려준다. 검증할 근거가 없으면 서명을 거부한다. `Info()`는 `admin.contracts`가 nil이면 빈 문자열을 돌려준다. 노드 시작 중 `admin_wemixInfo`와 보상 RPC가 panic하던 경로다. `update()`와 `addPeer()`는 `ma.nodeInfo`가 nil이면 일찍 반환한다. `handleNewBlocks` 고루틴에서 nil 역참조가 나면 노드가 죽는다. 회귀 테스트: `TestInfo_BeforeContractsLoaded`, `TestAddPeer_BeforeNodeInfoLoaded`, `TestVerifyBlockSigWithoutAdmin`, `TestCalculateRewardsWithoutAdmin`
-- **Dalgona 이후 멈춤**: `commitWork`는 `IsDalgona(height)`이면 채굴하지 않고, `consensus/ethash/consensus.go: verifyHeader`는 Dalgona 이후 블록을 거부한다. v0.10.15까지는 같은 검사가 `IsCroissant`였다
+- **ProvisionalWBFT 이후 멈춤**: `commitWork`는 `IsProvisionalWBFT(height)`이면 채굴하지 않고, `consensus/ethash/consensus.go: verifyHeader`는 그 블록부터 거부한다. 같은 검사가 v0.10.15까지는 `IsCroissant`, v0.11.0 릴리스에서는 `IsDalgona`였다 (§9)
 - **RPC 결과는 값 타입으로 받는다** (#199): `addPeer`, `update`, `checkMining`은 `rpcCli.CallContext`의 결과를 `*bool`이 아니라 `bool`로 받는다. RPC가 `null`을 돌려주면 `*bool`은 nil로 남아 역참조에서 panic한다
 - **`checkMining`은 마이너를 켜기만 한다** (#199): `amPartner()`가 참일 때만 불리므로 마이너를 끄는 분기와 리더십 이양(`etcdTransferLeadership`) 호출은 도달할 수 없어 지웠다. `etcdTransferLeadership`은 정의만 남고 호출처가 없다
 - **`findConsensusBlock`** (`wemix/sync.go:215`)이 멤버 다수가 동의하는 블록 높이를 찾아 동기화 지점 결정
@@ -1063,7 +1148,7 @@ gwemix wemix deploy-governance [--password <file>] [--url <url>] [--gas <gas>] [
 
 - `cmd/gwemix/chaincmd.go: importChain`은 `utils.SetWemixConfig`로 플래그를 먼저 적용하고 `params.ConsensusMethod != ConsensusPoA`이면 거부한다. **노드를 만들기 전에** 검사하므로, 거부된 import는 데이터 디렉토리에 인스턴스 락·노드 키·keystore를 남기지 않는다
 - 체인을 연 뒤 `wemix.StartOfflineAdmin(chain)`을 부르고, 끝나면 돌려받은 함수로 admin을 지우고 서버를 닫는다
-- `wemix/offline_admin.go: StartOfflineAdmin`은 in-process RPC 서버를 띄운다. `eth_getBlockByNumber`, `eth_getBlockByHash`, `eth_getCode`, `eth_call`만 `BlockChain`에서 바로 답한다. 다른 메서드는 method-not-found다. admin은 온라인 때와 같은 `ethclient`로 이 서버에 붙으므로 검증 경로가 같다
+- `wemix/offline_admin.go: StartOfflineAdmin`은 in-process RPC 서버를 띄운다. `eth_getBlockByNumber`, `eth_getBlockByHash`, `eth_getCode`, `eth_call`만 `BlockChain`에서 바로 답한다. 다른 메서드는 method-not-found다. admin은 온라인 때와 같은 `ethclient`로 이 서버에 붙으므로 검증 경로가 같다. Dalgona 블록의 보상 파라미터는 이 서버를 거치지 않고 부모 상태에서 읽는다 (§9). 서명 검증은 계속 이 서버를 쓴다
 - `eth_call`은 `ethconfig.Defaults.RPCGasCap`과 `RPCEVMTimeout`을 쓴다. `latest`·`pending` 같은 음수 블록 번호는 현재 head로 본다
 - admin이 이미 있으면 `ErrAlreadyRunning`, genesis에 부트 노드 정보가 없으면 `getGenesisInfo` 에러로 실패한다
 - 회귀 테스트: `TestImportRequiresPoA`, `TestImportRefusedLeavesDatadirUntouched`, `TestStartOfflineAdmin`, `TestOfflineChainAPI`
@@ -1094,6 +1179,8 @@ gwemix wemix deploy-governance [--password <file>] [--url <url>] [--gas <gas>] [
 | `maxHeaderRangeBytes` | `core/rawdb/accessors_chain.go` | `ReadHeaderRange`의 freezer 읽기 버퍼 상한 8 MiB (§15) |
 | `maxMessageSize` | `eth/protocols/eth/protocol.go` | eth 프로토콜 메시지 상한 15 MiB (v0.10.14까지 100 MiB, v0.10.15 #196에서 10 MiB, #198에서 15 MiB). 블록 가스 한도를 올리면 다시 계산 (§12) |
 | `defaultRPCGasCap` | `eth/ethconfig/config.go` | `RPCGasCap` 기본값 105,000,000. `--rpc.gascap` 기본값이기도 하다. 아래 "RPC 가스 상한" 참조 |
+| `MinBaseFee` | `params/protocol_params.go` | base fee 하한 1 wei. `CalcBaseFee`의 하락 경로와 `validateTx`의 remote 진입 검사가 같이 쓴다 (#228) |
+| `maxQueryLimit` | `eth/gasprice/feehistory.go` | `eth_feeHistory`가 받는 보상 백분위 개수 상한 100 (#234) |
 | `maxTxAnnounces` | `eth/fetcher/tx_fetcher.go` | 피어별 tx 공지 상한 1,500,000 (geth 기본값보다 크다). 넘으면 `maxTxAnnounces-used`만큼만 받는다 (#216, go-ethereum `e9e12a97`) |
 
 ### RPC 가스 상한 (#215)
@@ -1103,6 +1190,26 @@ gwemix wemix deploy-governance [--password <file>] [--url <url>] [--gas <gas>] [
 - **거버넌스와 묶인 값**: 블록 가스 한도는 EnvStorage `blockGasLimit`이라 체인에서 바뀌지만 이 상한은 빌드 시점에 고정된다. 거버넌스가 한도를 올리면 같은 릴리스에서 `defaultRPCGasCap`과 테스트의 `wemixBlockGasLimit`을 함께 올린다. 그러지 않으면 블록에 들어가는 tx도 `eth_estimateGas`에서 실패한다.
 - **내부 호출도 받는다**: wemixAdmin은 `stack.Attach()`로 자기 RPC에 붙어 거버넌스를 조회한다. 가스를 지정하지 않은 호출은 `ToMessage`에서 `RPCGasCap`을 가스로 쓰므로, 운영자가 `--rpc.gascap`을 낮게 주면 내부 조회에도 그대로 걸린다.
 - **0은 명시적 선택**: 플래그나 설정 파일로 0을 준 경우에만 무제한이 된다. 이때 `SetEthConfig`는 RPC 전송 방식과 상관없이 경고 로그를 남긴다.
+
+### remote tx 진입 검사 (#228)
+
+`--txpool.nolocals`를 켜면 RPC로 받은 tx도 remote로 처리된다. 예전 `validateTx`는 remote tx의 `GasTipCap`만 `pool.gasPrice`와 비교했다. 그래서 `GasTipCap == GasFeeCap == pool.gasPrice`인 tx가 들어왔고, base fee가 1 wei만 돼도 effectiveGasTip이 모자라 채굴되지 못한 채 pending에 계속 남았다.
+
+- 지금은 remote tx도 base fee가 하한(`params.MinBaseFee`)일 때의 effectiveGasTip을 본다. 거기서도 모자라면 어떤 base fee에서도 채굴될 수 없으므로 `ErrUnderpriced`로 거부한다. 현재 base fee로 검사하면 나중에 채굴될 수 있는 tx까지 버리게 되니 바꾸지 말 것.
+- `pool.eip1559`일 때만 적용한다. London 전에는 base fee가 없어 tip만 비교한다.
+- `misc.CalcBaseFee`가 base fee를 내릴 때 쓰는 하한도 같은 상수다. 한쪽만 바꾸면 두 판정이 어긋난다.
+- local tx 검사는 그대로다. 현재 base fee(`pool.priced.urgent.baseFee`)와 비교한다.
+- 회귀 테스트: `TestRemoteTxRejectedWhenUnmineableAtMinBaseFee`, `TestRemoteLegacyTxAcceptedAtPoolPriceBeforeLondon`, `TestCalcBaseFeeWemixFloor`
+
+### eth_feeHistory 비용 상한 (#229, #234)
+
+PoA의 `misc.CalcBaseFee`는 `GetBlockBuildParameters`로 거버넌스를 조회한다. 예전 `eth_feeHistory`는 블록마다 이 함수를 불러서, 인증 없는 요청 한 번이 블록 수만큼 거버넌스를 조회했다.
+
+- `eth/gasprice/feehistory.go: processBlock`은 다음 블록의 헤더가 있으면 거기 적힌 `BaseFee`를 쓴다. 합의가 `header.BaseFee == CalcBaseFee(parent)`를 이미 확인하므로 응답 값은 같다. 다음 헤더가 없는 최신 블록만 계산한다.
+- 다음 헤더의 `ParentHash`가 이 블록의 해시와 같을 때만 쓴다. 두 조회 사이에 reorg가 나면 다른 포크의 값이 섞이기 때문이다.
+- 보상 백분위는 `maxQueryLimit`(100)개까지다. 넘으면 블록을 읽기 전에 `errInvalidPercentile`로 거부한다. 응답 크기와 캐시 키가 백분위 개수에 비례해 커지는 것을 막는다.
+- 같은 원칙이 새 RPC에도 적용된다. **블록 범위를 받는 RPC에서 블록마다 `CalcBaseFee`나 거버넌스 조회를 호출하지 말 것.**
+- 회귀 테스트: `TestFeeHistoryHistoricalRangeAvoidsGovernance`, `TestFeeHistoryIgnoresNextHeaderFromAnotherFork`, `TestFeeHistory`
 
 ### Staking (`wemix/governance-contract/contracts/Staking.sol`)
 
@@ -1121,8 +1228,9 @@ gwemix wemix deploy-governance [--password <file>] [--url <url>] [--gas <gas>] [
 | Brioche | 53,525,500 | 59,414,700 |
 | Croissant | 134,004,000 | 138,903,600 |
 | Dalgona | nil | nil |
+| ProvisionalWBFT | nil | nil |
 
-Croissant는 EIP-3855/3860/3651 (§9), Dalgona는 WBFT 전환이다. go-wemix는 Dalgona 블록부터 채굴과 헤더 검증을 멈춘다.
+Croissant는 EIP-3855/3860/3651, Dalgona는 SPoA 타임스탬프 하한과 부모 상태 보상 조회, ProvisionalWBFT는 WBFT 전환이다 (§9). go-wemix는 ProvisionalWBFT 블록부터 채굴과 헤더 검증을 멈춘다.
 
 ---
 
@@ -1137,45 +1245,50 @@ Croissant는 EIP-3855/3860/3651 (§9), Dalgona는 WBFT 전환이다. go-wemix는
 ### 하드포크/업그레이드
 5. **하드포크 블록 순서는 직접 확인** — `CheckConfigForkOrder`는 `nil`을 바로 돌려주고 순서를 검사하지 않는다. 목록에는 등록하되 검사된다고 믿지 말 것 (§9)
 6. **Croissant 명령어 표는 london 위에** — merge 표로 바꾸면 `0x44`(`PREVRANDAO`)가 nil을 역참조해 노드가 죽는다 (§9)
-7. **`croissantBlock`은 EVM 포크, `dalgonaBlock`은 WBFT 전환** — v0.10.15까지의 `croissantBlock`은 지금의 `dalgonaBlock`이다. 옛 사설망 genesis는 키를 바꿔야 한다 (§9)
-8. **거버넌스 컨트랙트 ABI 변경 시 4종 동반 갱신** — Solidity / Go 바인딩 / 제네시스 / 운영 절차 (§8)
-9. **Brioche 하드포크 활성 후 보상 계산 경로 분기** — `BriocheConfig.GetBriocheBlockReward` 사용. halving 횟수는 **1부터** 시작 (§11)
+7. **WBFT 전환 키는 `provisionalWbftBlock`이다** — v0.10.15까지는 `croissantBlock`, v0.11.0 릴리스에서는 `dalgonaBlock`이었다. 옛 사설망 genesis는 키를 바꿔야 한다 (§9)
+8. **Dalgona 게이트를 빼지 말 것** — 타임스탬프 하한을 항상 검사하면 기존 체인을 동기화하지 못하고, 보상 조회의 legacy 경로를 지우면 과거 블록을 다시 실행하지 못한다 (§9)
+9. **보상 조회의 상태 읽기 실패는 에러로 전파** — `ErrNotInitialized`로 바꾸면 수수료만 지급해 상태 루트가 달라진다 (§9)
+10. **거버넌스 컨트랙트 ABI 변경 시 4종 동반 갱신** — Solidity / Go 바인딩 / 제네시스 / 운영 절차 (§8)
+11. **Brioche 하드포크 활성 후 보상 계산 경로 분기** — `BriocheConfig.GetBriocheBlockReward` 사용. halving 횟수는 **1부터** 시작 (§11)
+12. **`BriocheConfig`는 genesis 설정 때 검증한다** — 필드를 추가하면 `Validate`와 `briocheConfigEqual`도 갱신 (§11)
 
 ### 트랜잭션/보안
-10. **Fee Delegation `setSignatureValues`는 FeePayer 서명** — Sender 서명이 아님 (§10)
-11. **`Applepie` 이전 블록에서 Fee Delegation tx 금지** — txpool에서 거부되어야 함
-12. **FeePayer 검증은 `types.RecoverFeePayer` 단일 진입점** — RPC 레이어에 중복 검증 되살리지 말 것. 분기 기준은 FeePayer nil 여부가 아니라 **tx 타입** (§10)
-13. **`SetSenderTx`의 AccessList는 `make` 후 `copy`** — 사전 할당 없이 `copy`하면 전부 유실 (§10)
-14. **Fee Delegation 강등 시 후속 tx를 다시 큐에 넣는다** — `list.Remove`의 반환값을 버리지 말 것. eviction 루프의 빈 큐 가드도 유지 (§10)
-15. **`TransactionsEx`의 `From`을 sender 캐시에 넣지 않는다** — 파트너 피어라도 서명에서 복구 (§15)
-16. **`StatusEx`의 `NodeName`은 거버넌스 조회로만 결정** — 페이로드 값을 신뢰하면 정족수 위조 가능 (§15)
-17. **RLP `*big.Int` nil 가드는 핸들러 경계에서** — 호출처마다 가드하는 방식으로 되돌리지 말 것 (§15)
-18. **`wemixWorkKey` 기록 전 3중 검증 유지** — 도달성 / 해시·높이 정합 / 높이 역행. 각각 다른 구멍을 막음 (§12, §15)
-19. **`getMiners`는 검증자당 응답 하나만 센다** — 받은 status는 `rttFromFeed`가 `Clone()`한 뒤 `RttMs` 기록 (§15)
-20. **admin이 없으면 서명 검증은 `false`, 보상 계산은 `ErrNotInitialized`** — 검사 없이 통과시키지 말 것. `Info`/`update`/`addPeer`의 초기화 전 가드 유지 (§12)
-21. **피어 요청의 자원 상한 유지** — 헤더 0개 요청의 빈 응답, `maxHeaderRangeBytes`, `pingRecv` 채널로 묶은 pong 전송 (§15)
-22. **토큰 획득과 `etcdResetWork` 사이에 `Till` 변경 금지** — CAS가 항상 실패한다. 구 `renew()`는 삭제됐지만 TTL 갱신을 다시 넣을 때도 같은 제약 (§12)
-23. **멈춘 워커는 마이닝 토큰을 잡지 않는다** — `commitWork`의 `isRunning()` 가드를 `AcquireMiningToken` 앞에 유지 (§12)
-24. **토큰을 잡은 뒤 블록 없이 끝나면 `AbandonMiningToken`으로 돌려준다** — `commitWork`의 `defer`를 빼지 말 것 (§12)
-25. **워커 coinbase는 `w.etherbase()`로 읽는다** — `w.coinbase` 직접 읽기는 레이스 (§12)
-26. **PoA `commitWork`의 `defer work.discard()`를 빼지 말 것** — 없으면 블록마다 프리페처 고루틴이 샌다 (§12)
-27. **블록 크기 상한(EIP-7934) 수신·생성 양쪽 유지** — `ValidateBody`의 `ErrBlockOversized`, 패킹 루프의 `txFitsSize`. 생성 여유분 1,000,000 바이트를 없애지 말 것 (§12)
-28. **`timeIt` 타임스탬프 하한은 `parent.Time()`** — `parent.Number()`와 비교하던 버그로 되돌리지 말 것 (§12)
-29. **eth 메시지 상한 15 MiB는 블록 가스 한도에 묶여 있다** — 가스 한도를 올리면 receipts 응답 크기를 다시 계산 (§12)
-30. **`defaultRPCGasCap`은 블록 가스 한도와 함께 올린다** — 0으로 되돌리거나 한도 아래로 내리지 말 것 (§18)
-31. **tx 공지 상한은 남은 자리만큼 자른다** — `ann.hashes[:maxTxAnnounces-used]` (§18)
-32. **거버넌스 호출은 항상 Registry 경유** — 컨트랙트 주소 하드코딩 금지 (UUPS 업그레이드로 주소 보존, 구현만 변경)
+13. **Fee Delegation `setSignatureValues`는 FeePayer 서명** — Sender 서명이 아님 (§10)
+14. **`Applepie` 이전 블록에서 Fee Delegation tx 금지** — txpool에서 거부되어야 함
+15. **FeePayer 검증은 `types.RecoverFeePayer` 단일 진입점** — RPC 레이어에 중복 검증 되살리지 말 것. 분기 기준은 FeePayer nil 여부가 아니라 **tx 타입** (§10)
+16. **`SetSenderTx`의 AccessList는 `make` 후 `copy`** — 사전 할당 없이 `copy`하면 전부 유실 (§10)
+17. **Fee Delegation 강등 시 후속 tx를 다시 큐에 넣는다** — `list.Remove`의 반환값을 버리지 말 것. eviction 루프의 빈 큐 가드도 유지 (§10)
+18. **`TransactionsEx`의 `From`을 sender 캐시에 넣지 않는다** — 파트너 피어라도 서명에서 복구 (§15)
+19. **`StatusEx`의 `NodeName`은 거버넌스 조회로만 결정** — 페이로드 값을 신뢰하면 정족수 위조 가능 (§15)
+20. **RLP `*big.Int` nil 가드는 핸들러 경계에서** — 호출처마다 가드하는 방식으로 되돌리지 말 것 (§15)
+21. **`wemixWorkKey` 기록 전 3중 검증 유지** — 도달성 / 해시·높이 정합 / 높이 역행. 각각 다른 구멍을 막음 (§12, §15)
+22. **`getMiners`는 검증자당 응답 하나만 센다** — 받은 status는 `rttFromFeed`가 `Clone()`한 뒤 `RttMs` 기록 (§15)
+23. **admin이 없으면 서명 검증은 `false`, 보상 계산은 `ErrNotInitialized`** — 검사 없이 통과시키지 말 것. `Info`/`update`/`addPeer`의 초기화 전 가드 유지 (§12)
+24. **피어 요청의 자원 상한 유지** — 헤더 0개 요청의 빈 응답, `maxHeaderRangeBytes`, `pingRecv` 채널로 묶은 pong 전송 (§15)
+25. **토큰 획득과 `etcdResetWork` 사이에 `Till` 변경 금지** — CAS가 항상 실패한다. 구 `renew()`는 삭제됐지만 TTL 갱신을 다시 넣을 때도 같은 제약 (§12)
+26. **멈춘 워커는 마이닝 토큰을 잡지 않는다** — `commitWork`의 `isRunning()` 가드를 `AcquireMiningToken` 앞에 유지 (§12)
+27. **토큰을 잡은 뒤 블록 없이 끝나면 `AbandonMiningToken`으로 돌려준다** — `commitWork`의 `defer`를 빼지 말 것 (§12)
+28. **워커 coinbase는 `w.etherbase()`로 읽는다** — `w.coinbase` 직접 읽기는 레이스 (§12)
+29. **PoA `commitWork`의 `defer work.discard()`를 빼지 말 것** — 없으면 블록마다 프리페처 고루틴이 샌다 (§12)
+30. **블록 크기 상한(EIP-7934) 수신·생성 양쪽 유지** — `ValidateBody`의 `ErrBlockOversized`, 패킹 루프의 `txFitsSize`. 생성 여유분 1,000,000 바이트를 없애지 말 것 (§12)
+31. **`timeIt` 타임스탬프 하한은 `parent.Time()`** — `parent.Number()`와 비교하던 버그로 되돌리지 말 것 (§12)
+32. **eth 메시지 상한 15 MiB는 블록 가스 한도에 묶여 있다** — 가스 한도를 올리면 receipts 응답 크기를 다시 계산 (§12)
+33. **`defaultRPCGasCap`은 블록 가스 한도와 함께 올린다** — 0으로 되돌리거나 한도 아래로 내리지 말 것 (§18)
+34. **tx 공지 상한은 남은 자리만큼 자른다** — `ann.hashes[:maxTxAnnounces-used]` (§18)
+35. **remote tx는 `params.MinBaseFee` 기준 effectiveGasTip으로 거른다** — `CalcBaseFee`의 하한과 같은 상수를 쓴다 (§18)
+36. **블록 범위 RPC에서 블록마다 거버넌스를 조회하지 않는다** — `eth_feeHistory`는 다음 블록 헤더의 `BaseFee`를 읽는다 (§18)
+37. **거버넌스 호출은 항상 Registry 경유** — 컨트랙트 주소 하드코딩 금지 (UUPS 업그레이드로 주소 보존, 구현만 변경)
 
 ### 운영
-33. **`gwemix import`는 PoA에서만, 노드를 만들기 전에 검사** — 블록 검증은 `StartOfflineAdmin`의 in-process RPC로 거버넌스를 읽는다 (§17)
-34. **`etcdAutoJoin`의 `gap == 0` 가드 유지** — 빼면 0 나눗셈 panic으로 프로세스가 죽는다 (§13)
-35. **빈 거버넌스 노드 목록을 코인베이스 캐시에 넣지 않는다** — `getCoinbaseEnodeCache`의 `count.Sign() <= 0` 가드 유지 (§12)
-36. **`wemix/admin.go`는 약 43KB 단일 파일** — 함수 단위로 신중하게 수정, 무관한 영역 동시 편집 금지
-37. **wemixminer 함수 변수 주입은 `wemix/admin.go` 초기화 시점에 1회만** — 런타임 재설정 금지
+38. **`gwemix import`는 PoA에서만, 노드를 만들기 전에 검사** — 블록 검증은 `StartOfflineAdmin`의 in-process RPC로 거버넌스를 읽는다 (§17)
+39. **`etcdAutoJoin`의 `gap == 0` 가드 유지** — 빼면 0 나눗셈 panic으로 프로세스가 죽는다 (§13)
+40. **빈 거버넌스 노드 목록을 코인베이스 캐시에 넣지 않는다** — `getCoinbaseEnodeCache`의 `count.Sign() <= 0` 가드 유지 (§12)
+41. **`wemix/admin.go`는 약 46KB 단일 파일** — 함수 단위로 신중하게 수정, 무관한 영역 동시 편집 금지
+42. **wemixminer·wemixrewards 함수 변수 주입은 `wemix/admin.go` 초기화 시점에 1회만** — 런타임 재설정 금지
 
 ### 빌드/배포
-38. **PR 전 로컬 확인** — `make lint && make test-short && make gwemix`
-39. **Go 버전 1.19 고정** — `go.mod` 변경 시 의존성 호환성 확인
-40. **RocksDB 통합은 Linux 빌드에서만 활성** — darwin/Windows 빌드 시 `USE_ROCKSDB=NO` 자동 적용
-41. **RocksDB `KeepAlive`와 `Next`의 유효성 검사를 빼지 말 것** — 이 패키지 테스트는 CI에서 돌지 않으니 Linux에서 직접 돌린다 (§2)
-42. **`logrot` 동작 변경은 이 저장소가 아님** — `cmd/logrot/main.go`는 wrapper, 본체는 외부 모듈 `github.com/charlanxcc/logrot`
+43. **PR 전 로컬 확인** — `make lint && make test-short && make gwemix`
+44. **Go 버전 1.19 고정** — `go.mod` 변경 시 의존성 호환성 확인
+45. **RocksDB 통합은 Linux 빌드에서만 활성** — darwin/Windows 빌드 시 `USE_ROCKSDB=NO` 자동 적용
+46. **RocksDB `KeepAlive`와 `Next`의 유효성 검사를 빼지 말 것** — 이 패키지 테스트는 CI에서 돌지 않으니 Linux에서 직접 돌린다 (§2)
+47. **`logrot` 동작 변경은 이 저장소가 아님** — `cmd/logrot/main.go`는 wrapper, 본체는 외부 모듈 `github.com/charlanxcc/logrot`
